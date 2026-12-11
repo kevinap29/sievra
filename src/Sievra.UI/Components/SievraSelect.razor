@@ -1,0 +1,316 @@
+@typeparam TValue
+@implements IDisposable
+
+<div class="relative @WrapperClass" @onkeydown="HandleKeyDown">
+    @if (_isOpen)
+    {
+        <div class="fixed inset-0 z-40" @onclick="Close" aria-hidden="true"></div>
+    }
+
+    <button type="button"
+            disabled="@Disabled"
+            aria-haspopup="listbox"
+            aria-expanded="@_isOpen"
+            aria-label="@(AriaLabel ?? Placeholder)"
+            @onclick="ToggleOpen"
+            class="w-full h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 transition-colors outline-none
+                   bg-white dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700
+                   focus:border-teal-500 dark:focus:border-teal-500 text-slate-800 dark:text-zinc-200 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed">
+        <span class="flex items-center gap-2 min-w-0 truncate">
+            @if (SelectedOption is not null)
+            {
+                @if (!string.IsNullOrWhiteSpace(SelectedOption.DotClass))
+                {
+                    <span class="w-2 h-2 rounded-full shrink-0 @SelectedOption.DotClass"></span>
+                }
+                @if (!string.IsNullOrWhiteSpace(SelectedOption.Icon))
+                {
+                    <SievraIcon Name="@SelectedOption.Icon" Class="w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-zinc-400" />
+                }
+                <span class="truncate">@SelectedOption.Label</span>
+            }
+            else
+            {
+                <span class="truncate text-slate-400 dark:text-zinc-500">@Placeholder</span>
+            }
+        </span>
+        <SievraIcon Name="chevron-down" Class="@($"w-3.5 h-3.5 shrink-0 text-slate-400 transition-transform duration-150 {(_isOpen ? "rotate-180" : string.Empty)}")" />
+    </button>
+
+    <div role="listbox"
+         aria-label="@(AriaLabel ?? Placeholder)"
+         class="dd-menu @(_isOpen ? "dd-open" : "dd-closed") absolute @(Align == "right" ? "right-0" : "left-0") mt-1.5 @MenuWidthClass z-50 rounded-xl border border-slate-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-xl py-1 max-h-64 overflow-y-auto">
+        @if (IsSearchEnabled)
+        {
+            <div class="px-2 pt-1 pb-1.5 sticky top-0 bg-white dark:bg-zinc-900 border-b border-slate-100 dark:border-zinc-800 z-10">
+                <div class="relative">
+                    <SievraIcon Name="search" Class="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input type="text"
+                           value="@_rawSearch"
+                           @oninput="OnSearchInput"
+                           @onclick:stopPropagation="true"
+                           placeholder="Search..."
+                           aria-label="Filter dropdown options"
+                           class="w-full h-7 pl-7 pr-2 text-xs rounded-md bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-slate-800 dark:text-zinc-200 outline-none focus:border-teal-500" />
+                </div>
+            </div>
+        }
+
+        @{
+            var filtered = FilteredOptions;
+        }
+        @if (filtered.Count == 0)
+        {
+            <div class="px-3 py-4 text-center text-2xs text-slate-400 dark:text-zinc-500">
+                No matching options.
+            </div>
+        }
+        else
+        {
+            @for (var i = 0; i < filtered.Count; i++)
+            {
+                var opt = filtered[i];
+                var idx = i;
+                var isSelected = EqualityComparer<TValue?>.Default.Equals(opt.Value, Value);
+                var isFocused = idx == _focusedIndex;
+                <button type="button"
+                        role="option"
+                        aria-selected="@isSelected"
+                        @onclick="() => SelectAsync(opt.Value)"
+                        @onmouseenter="() => _focusedIndex = idx"
+                        class="w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 transition-colors text-xs
+                               @(isFocused ? "bg-teal-50 dark:bg-teal-950/60" : "hover:bg-slate-100 dark:hover:bg-zinc-800/80")
+                               @(isSelected ? "text-teal-700 dark:text-teal-300 font-medium" : "text-slate-700 dark:text-zinc-200")">
+                    <div class="flex items-start gap-2 min-w-0 flex-1">
+                        @if (!string.IsNullOrWhiteSpace(opt.DotClass))
+                        {
+                            <span class="w-2 h-2 rounded-full shrink-0 mt-1.5 @opt.DotClass"></span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(opt.Icon))
+                        {
+                            <SievraIcon Name="@opt.Icon" Class="@($"w-3.5 h-3.5 shrink-0 mt-0.5 {(isSelected ? "text-teal-500" : "text-slate-400 dark:text-zinc-400")}")" />
+                        }
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-1.5 flex-wrap">
+                                <span class="truncate">@opt.Label</span>
+                                @if (!string.IsNullOrWhiteSpace(opt.Badge))
+                                {
+                                    <span class="px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border border-teal-200/70 dark:border-teal-800/60 font-mono text-2xs">@opt.Badge</span>
+                                }
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(opt.Subtitle))
+                            {
+                                <div class="text-2xs text-slate-400 dark:text-zinc-500 font-mono truncate mt-0.5">@opt.Subtitle</div>
+                            }
+                        </div>
+                    </div>
+                    @if (isSelected)
+                    {
+                        <SievraIcon Name="check" Class="w-3.5 h-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                    }
+                </button>
+            }
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<SelectOption<TValue>> Options { get; set; } = [];
+
+    [Parameter]
+    public TValue? Value { get; set; }
+
+    [Parameter]
+    public EventCallback<TValue?> ValueChanged { get; set; }
+
+    [Parameter]
+    public string Placeholder { get; set; } = "Select...";
+
+    [Parameter]
+    public string Align { get; set; } = "left";
+
+    [Parameter]
+    public string MenuWidthClass { get; set; } = "min-w-[220px] w-full";
+
+    [Parameter]
+    public string WrapperClass { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? AriaLabel { get; set; }
+
+    [Parameter]
+    public bool Searchable { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    private bool _isOpen;
+    private int _focusedIndex = -1;
+    private string _rawSearch = string.Empty;
+    private string _debouncedSearch = string.Empty;
+    private CancellationTokenSource? _searchDebounceCts;
+
+    private bool IsSearchEnabled => Searchable || Options.Count > 8;
+
+    private SelectOption<TValue>? SelectedOption
+        => Options.FirstOrDefault(o => EqualityComparer<TValue?>.Default.Equals(o.Value, Value));
+
+    private IReadOnlyList<SelectOption<TValue>> FilteredOptions
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(_debouncedSearch))
+            {
+                return Options;
+            }
+
+            var term = _debouncedSearch.Trim();
+            return Options
+                .Where(o => o.Label.Contains(term, StringComparison.OrdinalIgnoreCase)
+                            || (o.Subtitle?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                            || (o.Badge?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false))
+                .ToList();
+        }
+    }
+
+    private void ToggleOpen()
+    {
+        if (Disabled)
+        {
+            return;
+        }
+
+        if (_isOpen)
+        {
+            Close();
+            return;
+        }
+
+        _isOpen = true;
+        _rawSearch = string.Empty;
+        _debouncedSearch = string.Empty;
+        CancelSearchDebounce();
+
+        var filtered = FilteredOptions;
+        _focusedIndex = -1;
+        for (var i = 0; i < filtered.Count; i++)
+        {
+            if (EqualityComparer<TValue?>.Default.Equals(filtered[i].Value, Value))
+            {
+                _focusedIndex = i;
+                break;
+            }
+        }
+    }
+
+    private void Close()
+    {
+        _isOpen = false;
+        _focusedIndex = -1;
+        _rawSearch = string.Empty;
+        _debouncedSearch = string.Empty;
+        CancelSearchDebounce();
+    }
+
+    private async Task SelectAsync(TValue? value)
+    {
+        Close();
+        Value = value;
+        if (ValueChanged.HasDelegate)
+        {
+            await ValueChanged.InvokeAsync(value);
+        }
+    }
+
+    private void OnSearchInput(ChangeEventArgs e)
+    {
+        _rawSearch = e.Value?.ToString() ?? string.Empty;
+        CancelSearchDebounce();
+
+        var cts = new CancellationTokenSource();
+        _searchDebounceCts = cts;
+        _ = DebounceSearchAsync(_rawSearch, cts.Token);
+    }
+
+    private async Task DebounceSearchAsync(string query, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(250, ct);
+            _debouncedSearch = query;
+            _focusedIndex = FilteredOptions.Count > 0 ? 0 : -1;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (Disabled)
+        {
+            return;
+        }
+
+        var filtered = FilteredOptions;
+
+        if (e.Key == "Escape")
+        {
+            Close();
+        }
+        else if (e.Key == "ArrowDown")
+        {
+            if (!_isOpen)
+            {
+                ToggleOpen();
+            }
+
+            if (filtered.Count > 0)
+            {
+                _focusedIndex = (_focusedIndex + 1) % filtered.Count;
+            }
+        }
+        else if (e.Key == "ArrowUp")
+        {
+            if (!_isOpen)
+            {
+                ToggleOpen();
+            }
+
+            if (filtered.Count > 0)
+            {
+                _focusedIndex = (_focusedIndex - 1 + filtered.Count) % filtered.Count;
+            }
+        }
+        else if (e.Key == "Enter" && _isOpen && _focusedIndex >= 0 && _focusedIndex < filtered.Count)
+        {
+            await SelectAsync(filtered[_focusedIndex].Value);
+        }
+    }
+
+    private void CancelSearchDebounce()
+    {
+        if (_searchDebounceCts is not null)
+        {
+            try
+            {
+                _searchDebounceCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                _searchDebounceCts.Dispose();
+                _searchDebounceCts = null;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        CancelSearchDebounce();
+    }
+}

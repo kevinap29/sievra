@@ -1,0 +1,55 @@
+@inject ToastService Toasts
+@implements IDisposable
+
+<div class="fixed bottom-9 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-sm w-full" aria-live="polite">
+    @foreach (var item in Toasts.Items)
+    {
+        var border = item.Kind switch
+        {
+            ToastKind.Success => "border-emerald-200 dark:border-emerald-800/70",
+            ToastKind.Warning => "border-amber-200 dark:border-amber-800/70",
+            ToastKind.Error => "border-rose-200 dark:border-rose-800/70",
+            _ => "border-teal-200 dark:border-teal-800/70"
+        };
+
+        var icon = item.Kind switch
+        {
+            ToastKind.Success => ("check-circle-2", "text-emerald-500"),
+            ToastKind.Warning => ("alert-triangle", "text-amber-500"),
+            ToastKind.Error => ("shield-alert", "text-rose-500"),
+            _ => ("info", "text-teal-500")
+        };
+
+        <div @key="item.Id"
+             class="pointer-events-auto p-3 rounded-xl border @border bg-white dark:bg-zinc-900 shadow-lg flex items-start gap-2.5 transition-all duration-200">
+            <SievraIcon Name="@icon.Item1" Class="@($"w-4 h-4 {icon.Item2} shrink-0 mt-0.5")" />
+            <div class="min-w-0 flex-1">
+                <div class="text-xs font-semibold text-slate-900 dark:text-zinc-100">@item.Title</div>
+                <div class="text-2xs text-slate-500 dark:text-zinc-400 mt-0.5 leading-relaxed break-words">@item.Message</div>
+            </div>
+            <button type="button"
+                    @onclick="() => Toasts.Dismiss(item.Id)"
+                    aria-label="Dismiss notification"
+                    class="p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 shrink-0">
+                <SievraIcon Name="x" Class="w-3.5 h-3.5" />
+            </button>
+        </div>
+    }
+</div>
+
+@code {
+    protected override void OnInitialized()
+    {
+        Toasts.OnChange += HandleToastsChanged;
+    }
+
+    private void HandleToastsChanged()
+    {
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        Toasts.OnChange -= HandleToastsChanged;
+    }
+}

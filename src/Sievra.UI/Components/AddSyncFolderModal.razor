@@ -1,0 +1,809 @@
+@inject IMediator Mediator
+@inject IFolderPickerService FolderPicker
+@inject ToastService Toasts
+@inject WorkspaceUiState UiState
+@implements IDisposable
+
+@if (IsOpen)
+{
+    <div class="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="add-sync-modal-title"
+         @onkeydown="HandleKeyDown">
+        <div class="fixed inset-0" @onclick="CloseAsync" aria-hidden="true"></div>
+        <div class="relative z-10 w-full max-w-lg rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-visible flex flex-col max-h-[90vh]">
+            <div class="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <SievraIcon Name="folder-sync" Class="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                    <h3 id="add-sync-modal-title" class="text-sm font-semibold text-slate-900 dark:text-zinc-100">Add Sync Folder</h3>
+                </div>
+                <button type="button"
+                        disabled="@_isSubmitting"
+                        @onclick="CloseAsync"
+                        aria-label="Close add sync folder dialog"
+                        class="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-40">
+                    <SievraIcon Name="x" Class="w-4 h-4" />
+                </button>
+            </div>
+
+            <div class="p-4 space-y-3.5 overflow-y-auto text-xs">
+                @if (!string.IsNullOrWhiteSpace(_errorMessage))
+                {
+                    <div class="p-2.5 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                        <SievraIcon Name="shield-alert" Class="w-4 h-4 shrink-0 mt-0.5" />
+                        <span class="break-words">@_errorMessage</span>
+                    </div>
+                }
+
+                <!-- Local Folder Path + Native WinUI 3 FolderPicker -->
+                <div>
+                    <label for="modal-local-input" class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Local Folder Path</label>
+                    <div class="flex gap-1.5">
+                        <input id="modal-local-input"
+                               type="text"
+                               value="@_localPath"
+                               @oninput="OnLocalPathInput"
+                               placeholder="D:\Projects\MyProject"
+                               class="flex-1 h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100 outline-none focus:border-teal-500" />
+                        <button type="button"
+                                disabled="@_isSubmitting"
+                                @onclick="BrowseLocalFolderAsync"
+                                class="h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 shrink-0 text-slate-700 dark:text-zinc-200">
+                            <SievraIcon Name="folder-open" Class="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                            <span>Browse...</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Destination Remote + Sync Direction -->
+                @if (_loadingRemotes)
+                {
+                    <div class="p-3 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 flex items-center gap-2 text-slate-500 dark:text-zinc-400">
+                        <SievraIcon Name="loader-2" Class="w-3.5 h-3.5 animate-spin text-teal-500" />
+                        <span>Loading configured destinations...</span>
+                    </div>
+                }
+                else if (_remotes.Count == 0)
+                {
+                    <div class="p-3 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 flex items-center justify-between gap-2 text-amber-800 dark:text-amber-300">
+                        <div class="flex items-start gap-2">
+                            <SievraIcon Name="alert-triangle" Class="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>No backup destination configured yet. Add Google Drive, NAS SMB, or USB first.</span>
+                        </div>
+                        <button type="button"
+                                @onclick="OpenAddDestinationInsteadAsync"
+                                class="h-7 px-2.5 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shrink-0">
+                            + Add Destination
+                        </button>
+                    </div>
+                }
+                else
+                {
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Destination Remote</label>
+                            <SievraSelect TValue="Guid"
+                                          Options="@RemoteOptions"
+                                          Value="@_selectedRemoteId"
+                                          ValueChanged="OnRemoteChangedAsync"
+                                          AriaLabel="Destination Remote"
+                                          MenuWidthClass="w-full" />
+                        </div>
+                        <div>
+                            <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Sync Direction</label>
+                            <SievraSelect TValue="string"
+                                          Options="@DirectionOptions"
+                                          Value="@_direction"
+                                          ValueChanged="v => _direction = v ?? SievraConstants.SyncDirections.Bisync"
+                                          AriaLabel="Sync Direction"
+                                          Align="right"
+                                          MenuWidthClass="w-64" />
+                        </div>
+                    </div>
+                }
+
+                <!-- Explicit Amber Warning Banner for Mirror Modes -->
+                @if (UiFormatters.IsMirrorDirection(_direction))
+                {
+                    <div class="p-3 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                        <SievraIcon Name="alert-triangle" Class="w-4 h-4 shrink-0 mt-0.5" />
+                        <div class="space-y-0.5">
+                            <div class="font-semibold">Destructive Mirror Mode Selected</div>
+                            <p class="text-2xs leading-relaxed opacity-90">
+                                @if (_direction == SievraConstants.SyncDirections.UploadMirror)
+                                {
+                                    <span>Files deleted locally will also be <strong>permanently deleted on the remote destination</strong> during sync. Use 1-Way Upload (Copy) to keep remote files additive.</span>
+                                }
+                                else
+                                {
+                                    <span>Local files missing on the remote destination will be <strong>permanently deleted from your local disk</strong> during sync. Use 1-Way Download (Copy) for additive downloads.</span>
+                                }
+                            </p>
+                        </div>
+                    </div>
+                }
+
+                <!-- Remote Subfolder + Inline Remote Folder Picker -->
+                @if (_remotes.Count > 0)
+                {
+                    <div>
+                        <label for="modal-remote-subpath" class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Remote Subfolder Path</label>
+                        <div class="flex gap-1.5">
+                            <input id="modal-remote-subpath"
+                                   type="text"
+                                   @bind="_remoteSubPath"
+                                   placeholder="Backup/MyProject"
+                                   class="flex-1 h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100 outline-none focus:border-teal-500" />
+                            <button type="button"
+                                    disabled="@_isSubmitting"
+                                    @onclick="ToggleRemoteFolderPickerAsync"
+                                    class="h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 shrink-0 text-slate-700 dark:text-zinc-200">
+                                <SievraIcon Name="folder-search" Class="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                                <span>Browse</span>
+                            </button>
+                        </div>
+
+                        @if (_showRemotePicker)
+                        {
+                            <div class="mt-2 p-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 space-y-2">
+                                <div class="flex flex-wrap items-center justify-between gap-2 text-2xs text-slate-500 dark:text-zinc-400">
+                                    <div class="flex items-center gap-1.5 font-mono truncate">
+                                        @if (!string.IsNullOrEmpty(_browseSubPath))
+                                        {
+                                            <button type="button"
+                                                    @onclick="BrowseParentRemoteFolderAsync"
+                                                    class="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-zinc-800 hover:bg-slate-300 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200">
+                                                ..
+                                            </button>
+                                        }
+                                        <span>@(SelectedRemote?.RcloneRemoteName):/@_browseSubPath</span>
+                                    </div>
+                                    <button type="button"
+                                            @onclick="() => _showCreateFolderInput = !_showCreateFolderInput"
+                                            class="text-teal-600 dark:text-teal-400 font-medium hover:underline">
+                                        + New Folder
+                                    </button>
+                                </div>
+
+                                @if (_showCreateFolderInput)
+                                {
+                                    <div class="flex gap-1.5">
+                                        <input type="text"
+                                               @bind="_newRemoteFolderName"
+                                               placeholder="Folder name..."
+                                               class="flex-1 h-7 px-2 rounded-md font-mono text-2xs bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                                        <button type="button"
+                                                disabled="@_creatingRemoteFolder"
+                                                @onclick="CreateRemoteFolderAsync"
+                                                class="h-7 px-2.5 rounded-md text-2xs font-medium bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-50">
+                                            @(_creatingRemoteFolder ? "Creating..." : "Create")
+                                        </button>
+                                    </div>
+                                }
+
+                                @if (_loadingRemoteFolders)
+                                {
+                                    <div class="py-2 flex items-center gap-1.5 text-2xs text-slate-400">
+                                        <SievraIcon Name="loader-2" Class="w-3.5 h-3.5 animate-spin text-teal-500" />
+                                        <span>Listing remote folders...</span>
+                                    </div>
+                                }
+                                else if (!string.IsNullOrWhiteSpace(_remotePickerError))
+                                {
+                                    <div class="text-2xs text-rose-600 dark:text-rose-400">@_remotePickerError</div>
+                                }
+                                else if (_remoteFolders.Count == 0)
+                                {
+                                    <div class="text-2xs text-slate-400 dark:text-zinc-500 py-1">No subfolders here. You can select this path or create a new folder.</div>
+                                }
+                                else
+                                {
+                                    <div class="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                                        @foreach (var folder in _remoteFolders)
+                                        {
+                                            <div class="inline-flex items-center rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+                                                <button type="button"
+                                                        @onclick="() => SelectRemoteFolder(folder.Path)"
+                                                        class="inline-flex items-center gap-1 px-2 py-1 text-2xs font-mono hover:bg-teal-50 dark:hover:bg-teal-950/40 text-slate-700 dark:text-zinc-200">
+                                                    <SievraIcon Name="folder" Class="w-3 h-3 text-teal-500" />
+                                                    <span>@folder.Name</span>
+                                                </button>
+                                                <button type="button"
+                                                        @onclick="() => DrillIntoRemoteFolderAsync(folder.Path)"
+                                                        aria-label="@($"Open {folder.Name}")"
+                                                        class="px-1.5 py-1 border-l border-slate-200 dark:border-zinc-800 text-slate-400 hover:text-teal-600 hover:bg-slate-50 dark:hover:bg-zinc-800">
+                                                    <SievraIcon Name="chevron-right" Class="w-3 h-3" />
+                                                </button>
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+
+                <!-- Sync Interval + Initial Resync Mode / Conflict Policy -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Periodic Sync Interval</label>
+                        <SievraSelect TValue="int"
+                                      Options="@IntervalOptions"
+                                      Value="@_syncIntervalMinutes"
+                                      ValueChanged="v => _syncIntervalMinutes = v"
+                                      AriaLabel="Sync Interval"
+                                      MenuWidthClass="w-full" />
+                    </div>
+                    <div>
+                        <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
+                            @(_direction == SievraConstants.SyncDirections.Bisync ? "Initial Resync Mode" : "Conflict Policy")
+                        </label>
+                        @if (_direction == SievraConstants.SyncDirections.Bisync)
+                        {
+                            <SievraSelect TValue="string"
+                                          Options="@ResyncModeOptions"
+                                          Value="@_initialResyncMode"
+                                          ValueChanged="v => _initialResyncMode = v ?? SievraConstants.ResyncModes.Newer"
+                                          AriaLabel="Initial Resync Mode"
+                                          Align="right"
+                                          MenuWidthClass="w-full" />
+                        }
+                        else
+                        {
+                            <SievraSelect TValue="string"
+                                          Options="@ConflictPolicyOptions"
+                                          Value="@_conflictPolicy"
+                                          ValueChanged="v => _conflictPolicy = v ?? SievraConstants.ConflictPolicies.None"
+                                          AriaLabel="Conflict Policy"
+                                          Align="right"
+                                          MenuWidthClass="w-full" />
+                        }
+                    </div>
+                </div>
+
+                <!-- Trigger Initial Sync Toggle -->
+                <label class="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+                    <input type="checkbox"
+                           @bind="_triggerInitialSync"
+                           class="rounded border-slate-300 dark:border-zinc-700 text-teal-600 focus:ring-teal-500" />
+                    <span>Trigger initial sync immediately after saving</span>
+                </label>
+
+                <!-- Dynamic Auto-Detected Ignore Panel -->
+                @if (_isScanningIgnores)
+                {
+                    <div class="p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950/70 flex items-center gap-2 text-slate-500 dark:text-zinc-400">
+                        <SievraIcon Name="loader-2" Class="w-4 h-4 animate-spin text-teal-500 shrink-0" />
+                        <span>Scanning folder for <span class="font-mono">.gitignore</span> and ignore files...</span>
+                    </div>
+                }
+                else if (_scanResult is not null && _scanResult.DetectedFiles.Count > 0)
+                {
+                    <div class="p-3.5 rounded-xl border border-teal-200 dark:border-teal-800/70 bg-teal-50/60 dark:bg-teal-950/30 space-y-2.5">
+                        <div class="flex items-center gap-2 text-teal-800 dark:text-teal-300 font-semibold">
+                            <SievraIcon Name="sparkles" Class="w-4 h-4" />
+                            <span>Auto-detected ignore files (@_scanResult.TotalRuleCount rules imported)</span>
+                        </div>
+                        <div class="flex flex-wrap gap-1.5">
+                            @foreach (var file in _scanResult.DetectedFiles)
+                            {
+                                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-zinc-900 border border-teal-200 dark:border-teal-800 font-mono text-2xs text-teal-700 dark:text-teal-400">
+                                    <SievraIcon Name="check" Class="w-3 h-3" />
+                                    @file.FileName (@file.Rules.Count)
+                                </span>
+                            }
+                        </div>
+                        <button type="button"
+                                @onclick="() => _showRulesPreview = !_showRulesPreview"
+                                class="text-2xs font-medium text-teal-600 dark:text-teal-400 hover:underline inline-flex items-center gap-1">
+                            <span>@(_showRulesPreview ? "Hide" : "Show") auto-generated rclone rules</span>
+                            <SievraIcon Name="@(_showRulesPreview ? "chevron-up" : "chevron-down")" Class="w-3 h-3" />
+                        </button>
+                        @if (_showRulesPreview)
+                        {
+                            <pre class="p-2.5 rounded-lg bg-zinc-950 text-emerald-400 font-mono text-2xs max-h-32 overflow-auto select-text">@_scanResult.PreviewFilterText</pre>
+                        }
+                    </div>
+                }
+                else if (!string.IsNullOrWhiteSpace(_localPath))
+                {
+                    <div class="p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950/70 flex items-center gap-2 text-slate-600 dark:text-zinc-400">
+                        <SievraIcon Name="info" Class="w-4 h-4 text-teal-500 shrink-0" />
+                        <span>No <span class="font-mono">.gitignore</span> found in folder root — you can enable dev presets or custom rules anytime in Ignore Rules.</span>
+                    </div>
+                }
+            </div>
+
+            <div class="px-4 py-3 bg-slate-50 dark:bg-zinc-950 border-t border-slate-200 dark:border-zinc-800 rounded-b-xl flex items-center justify-end gap-2">
+                <button type="button"
+                        disabled="@_isSubmitting"
+                        @onclick="CloseAsync"
+                        class="h-8 px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 disabled:opacity-40">
+                    Cancel
+                </button>
+                <button type="button"
+                        disabled="@(_isSubmitting || _remotes.Count == 0)"
+                        @onclick="RequestSubmitAsync"
+                        class="h-8 px-3.5 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50">
+                    @if (_isSubmitting)
+                    {
+                        <SievraIcon Name="loader-2" Class="w-3.5 h-3.5 animate-spin" />
+                        <span>Saving...</span>
+                    }
+                    else
+                    {
+                        <SievraIcon Name="play" Class="w-3.5 h-3.5" />
+                        <span>@(_triggerInitialSync ? "Add & Start Initial Sync" : "Add Sync Pair")</span>
+                    }
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <ConfirmDialog IsOpen="@_showMirrorConfirm"
+                   Title="Confirm Mirror Sync Mode"
+                   Message="@MirrorConfirmMessage"
+                   DetailNote="@($"{_localPath} {UiFormatters.GetDirectionArrow(_direction)} {SelectedRemote?.RcloneRemoteName}:{_remoteSubPath}")"
+                   ConfirmText="Yes, Use Mirror Mode"
+                   Variant="warning"
+                   IsBusy="@_isSubmitting"
+                   OnConfirm="ConfirmMirrorSubmitAsync"
+                   OnCancel="() => _showMirrorConfirm = false" />
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public string? PrefillLocalPath { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<SyncPairDto> OnCreated { get; set; }
+
+    private static readonly IReadOnlyList<SelectOption<string>> DirectionOptions =
+    [
+        new(SievraConstants.SyncDirections.Bisync, "2-Way Bisync", "Sync changes both ways", "arrow-left-right"),
+        new(SievraConstants.SyncDirections.UploadCopy, "1-Way Upload (Copy)", "Additive Local → Remote (safe)", "upload-cloud"),
+        new(SievraConstants.SyncDirections.UploadMirror, "1-Way Upload (Mirror)", "Deletes remote files removed locally", "upload-cloud", Badge: "Mirror"),
+        new(SievraConstants.SyncDirections.DownloadCopy, "1-Way Download (Copy)", "Additive Remote → Local (safe)", "download-cloud"),
+        new(SievraConstants.SyncDirections.DownloadMirror, "1-Way Download (Mirror)", "Deletes local files missing on remote", "download-cloud", Badge: "Mirror")
+    ];
+
+    private static readonly IReadOnlyList<SelectOption<int>> IntervalOptions =
+    [
+        new(0, "Manual / Watcher Only", "Trigger manually or on local save"),
+        new(5, "Every 5 minutes", "Frequent remote polling"),
+        new(15, "Every 15 minutes", "Recommended default"),
+        new(30, "Every 30 minutes", "Balanced battery & network"),
+        new(60, "Every 1 hour", "Light background schedule")
+    ];
+
+    private static readonly IReadOnlyList<SelectOption<string>> ResyncModeOptions =
+    [
+        new(SievraConstants.ResyncModes.Newer, "Newer Wins (Recommended)", "Keep newest modified file on initial merge"),
+        new(SievraConstants.ResyncModes.Path1, "Local Wins (path1)", "Prefer local files over remote"),
+        new(SievraConstants.ResyncModes.Path2, "Remote Wins (path2)", "Prefer remote files over local")
+    ];
+
+    private static readonly IReadOnlyList<SelectOption<string>> ConflictPolicyOptions =
+    [
+        new(SievraConstants.ConflictPolicies.None, "Keep Both (none)", "Renames conflicts to .conflict1/.conflict2"),
+        new(SievraConstants.ConflictPolicies.Newer, "Newer Wins", "Latest modified timestamp wins"),
+        new(SievraConstants.ConflictPolicies.Larger, "Larger Wins", "Larger file size takes priority"),
+        new(SievraConstants.ConflictPolicies.Path1, "Local Wins", "Always prefer local disk version")
+    ];
+
+    private bool _wasOpen;
+    private bool _loadingRemotes;
+    private IReadOnlyList<RemoteDto> _remotes = [];
+
+    private string _localPath = string.Empty;
+    private Guid _selectedRemoteId;
+    private string _direction = SievraConstants.SyncDirections.Bisync;
+    private string _conflictPolicy = SievraConstants.ConflictPolicies.None;
+    private string _initialResyncMode = SievraConstants.ResyncModes.Newer;
+    private int _syncIntervalMinutes = 15;
+    private string _remoteSubPath = string.Empty;
+    private bool _triggerInitialSync = true;
+
+    private bool _isScanningIgnores;
+    private FolderIgnoreScanDto? _scanResult;
+    private bool _showRulesPreview;
+    private CancellationTokenSource? _scanDebounceCts;
+
+    private bool _showRemotePicker;
+    private bool _loadingRemoteFolders;
+    private string _browseSubPath = string.Empty;
+    private IReadOnlyList<RemoteFolderDto> _remoteFolders = [];
+    private string? _remotePickerError;
+    private bool _showCreateFolderInput;
+    private string _newRemoteFolderName = string.Empty;
+    private bool _creatingRemoteFolder;
+
+    private bool _isSubmitting;
+    private bool _showMirrorConfirm;
+    private string? _errorMessage;
+
+    private RemoteDto? SelectedRemote => _remotes.FirstOrDefault(r => r.Id == _selectedRemoteId);
+
+    private IReadOnlyList<SelectOption<Guid>> RemoteOptions => _remotes
+        .Select(r => new SelectOption<Guid>(
+            r.Id,
+            r.DisplayName,
+            $"{r.RcloneRemoteName}: ({r.ProviderLabel})",
+            UiFormatters.GetProviderIcon(r.ProviderType),
+            Badge: r.IsEncrypted ? "crypt" : null))
+        .ToList();
+
+    private string MirrorConfirmMessage => _direction == SievraConstants.SyncDirections.UploadMirror
+        ? "1-Way Upload (Mirror) will permanently delete files on the remote destination if they do not exist locally. Continue?"
+        : "1-Way Download (Mirror) will permanently delete files on your local disk if they do not exist on the remote destination. Continue?";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsOpen && !_wasOpen)
+        {
+            _wasOpen = true;
+            await InitializeModalAsync();
+        }
+        else if (!IsOpen && _wasOpen)
+        {
+            _wasOpen = false;
+            CancelScanDebounce();
+        }
+    }
+
+    private async Task InitializeModalAsync()
+    {
+        _errorMessage = null;
+        _isSubmitting = false;
+        _showMirrorConfirm = false;
+        _direction = SievraConstants.SyncDirections.Bisync;
+        _conflictPolicy = SievraConstants.ConflictPolicies.None;
+        _initialResyncMode = SievraConstants.ResyncModes.Newer;
+        _syncIntervalMinutes = 15;
+        _triggerInitialSync = true;
+        _showRulesPreview = false;
+        _showRemotePicker = false;
+        _showCreateFolderInput = false;
+        _browseSubPath = string.Empty;
+        _remoteFolders = [];
+        _remotePickerError = null;
+        _scanResult = null;
+
+        _localPath = PrefillLocalPath?.Trim() ?? string.Empty;
+        _remoteSubPath = string.IsNullOrWhiteSpace(_localPath)
+            ? string.Empty
+            : $"Backup/{UiFormatters.ExtractFolderName(_localPath)}";
+
+        _loadingRemotes = true;
+        try
+        {
+            var remotesRes = await Mediator.SendAsync(new GetRemotesQuery());
+            _remotes = remotesRes.IsSuccess && remotesRes.Value is not null ? remotesRes.Value : [];
+            _selectedRemoteId = _remotes.Count > 0 ? _remotes[0].Id : Guid.Empty;
+        }
+        finally
+        {
+            _loadingRemotes = false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_localPath))
+        {
+            await ScanFolderIgnoresAsync(_localPath, CancellationToken.None);
+        }
+    }
+
+    private void OnLocalPathInput(ChangeEventArgs e)
+    {
+        _localPath = e.Value?.ToString() ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(_localPath))
+        {
+            _remoteSubPath = $"Backup/{UiFormatters.ExtractFolderName(_localPath)}";
+        }
+
+        CancelScanDebounce();
+        var cts = new CancellationTokenSource();
+        _scanDebounceCts = cts;
+        _ = DebouncedScanAsync(_localPath, cts.Token);
+    }
+
+    private async Task DebouncedScanAsync(string path, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(300, ct);
+            await ScanFolderIgnoresAsync(path, ct);
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task BrowseLocalFolderAsync()
+    {
+        try
+        {
+            var picked = await FolderPicker.PickFolderAsync();
+            if (!string.IsNullOrWhiteSpace(picked))
+            {
+                _localPath = picked;
+                _remoteSubPath = $"Backup/{UiFormatters.ExtractFolderName(picked)}";
+                CancelScanDebounce();
+                await ScanFolderIgnoresAsync(picked, CancellationToken.None);
+            }
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Folder picker failed: {ex.Message}";
+        }
+    }
+
+    private async Task ScanFolderIgnoresAsync(string path, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            _scanResult = null;
+            return;
+        }
+
+        _isScanningIgnores = true;
+        try
+        {
+            var res = await Mediator.SendAsync(new ScanFolderIgnoreFilesQuery(path.Trim()), ct);
+            _scanResult = res.IsSuccess ? res.Value : null;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _isScanningIgnores = false;
+        }
+    }
+
+    private async Task OnRemoteChangedAsync(Guid remoteId)
+    {
+        _selectedRemoteId = remoteId;
+        _browseSubPath = string.Empty;
+        if (_showRemotePicker)
+        {
+            await LoadRemoteFoldersAsync();
+        }
+    }
+
+    private async Task ToggleRemoteFolderPickerAsync()
+    {
+        _showRemotePicker = !_showRemotePicker;
+        if (_showRemotePicker)
+        {
+            await LoadRemoteFoldersAsync();
+        }
+    }
+
+    private async Task LoadRemoteFoldersAsync()
+    {
+        if (_selectedRemoteId == Guid.Empty)
+        {
+            return;
+        }
+
+        _loadingRemoteFolders = true;
+        _remotePickerError = null;
+        try
+        {
+            var res = await Mediator.SendAsync(new BrowseRemoteFoldersQuery(_selectedRemoteId, _browseSubPath));
+            if (res.IsSuccess && res.Value is not null)
+            {
+                _remoteFolders = res.Value;
+            }
+            else
+            {
+                _remoteFolders = [];
+                _remotePickerError = res.Error?.Message ?? "Unable to browse remote folders.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _remoteFolders = [];
+            _remotePickerError = ex.Message;
+        }
+        finally
+        {
+            _loadingRemoteFolders = false;
+        }
+    }
+
+    private void SelectRemoteFolder(string path)
+    {
+        _remoteSubPath = path;
+    }
+
+    private async Task DrillIntoRemoteFolderAsync(string path)
+    {
+        _browseSubPath = path;
+        _remoteSubPath = path;
+        await LoadRemoteFoldersAsync();
+    }
+
+    private async Task BrowseParentRemoteFolderAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_browseSubPath))
+        {
+            return;
+        }
+
+        var idx = _browseSubPath.LastIndexOf('/');
+        _browseSubPath = idx > 0 ? _browseSubPath[..idx] : string.Empty;
+        await LoadRemoteFoldersAsync();
+    }
+
+    private async Task CreateRemoteFolderAsync()
+    {
+        if (_creatingRemoteFolder || string.IsNullOrWhiteSpace(_newRemoteFolderName) || _selectedRemoteId == Guid.Empty)
+        {
+            return;
+        }
+
+        _creatingRemoteFolder = true;
+        _remotePickerError = null;
+        try
+        {
+            var res = await Mediator.SendAsync(new CreateRemoteFolderCommand(
+                _selectedRemoteId,
+                _browseSubPath,
+                _newRemoteFolderName.Trim()));
+
+            if (res.IsSuccess && res.Value is not null)
+            {
+                _remoteSubPath = res.Value.Path;
+                _newRemoteFolderName = string.Empty;
+                _showCreateFolderInput = false;
+                await LoadRemoteFoldersAsync();
+            }
+            else
+            {
+                _remotePickerError = res.Error?.Message ?? "Failed to create remote folder.";
+            }
+        }
+        finally
+        {
+            _creatingRemoteFolder = false;
+        }
+    }
+
+    private async Task OpenAddDestinationInsteadAsync()
+    {
+        await CloseAsync();
+        UiState.RequestOpenAddDestination();
+    }
+
+    private async Task RequestSubmitAsync()
+    {
+        if (_isSubmitting)
+        {
+            return;
+        }
+
+        _errorMessage = null;
+        if (string.IsNullOrWhiteSpace(_localPath))
+        {
+            _errorMessage = "Please select or enter a Local Folder Path.";
+            return;
+        }
+
+        if (_selectedRemoteId == Guid.Empty)
+        {
+            _errorMessage = "Please select a Destination Remote.";
+            return;
+        }
+
+        if (UiFormatters.IsMirrorDirection(_direction))
+        {
+            _showMirrorConfirm = true;
+            return;
+        }
+
+        await ExecuteCreateAsync();
+    }
+
+    private async Task ConfirmMirrorSubmitAsync()
+    {
+        _showMirrorConfirm = false;
+        await ExecuteCreateAsync();
+    }
+
+    private async Task ExecuteCreateAsync()
+    {
+        if (_isSubmitting)
+        {
+            return;
+        }
+
+        _isSubmitting = true;
+        _errorMessage = null;
+
+        try
+        {
+            var res = await Mediator.SendAsync(new CreateSyncPairCommand(
+                StorageRemoteId: _selectedRemoteId,
+                LocalPath: _localPath.Trim(),
+                RemoteSubPath: _remoteSubPath.Trim(),
+                Direction: _direction,
+                ConflictPolicy: _conflictPolicy,
+                InitialResyncMode: _initialResyncMode,
+                SyncIntervalMinutes: _syncIntervalMinutes,
+                TriggerInitialSync: _triggerInitialSync));
+
+            if (res.IsFailure || res.Value is null)
+            {
+                _errorMessage = res.Error?.Message ?? "Failed to create sync pair.";
+                return;
+            }
+
+            Toasts.ShowSuccess(
+                "Sync Folder Added",
+                $"'{res.Value.Name}' paired with {res.Value.RemoteDisplayName} ({res.Value.ActiveRuleCount} ignore rules).");
+
+            if (OnCreated.HasDelegate)
+            {
+                await OnCreated.InvokeAsync(res.Value);
+            }
+
+            await CloseAsync();
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = ex.Message;
+        }
+        finally
+        {
+            _isSubmitting = false;
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        if (_isSubmitting)
+        {
+            return;
+        }
+
+        CancelScanDebounce();
+        if (OnClose.HasDelegate)
+        {
+            await OnClose.InvokeAsync();
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && !_showMirrorConfirm)
+        {
+            await CloseAsync();
+        }
+    }
+
+    private void CancelScanDebounce()
+    {
+        if (_scanDebounceCts is not null)
+        {
+            try
+            {
+                _scanDebounceCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                _scanDebounceCts.Dispose();
+                _scanDebounceCts = null;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        CancelScanDebounce();
+    }
+}

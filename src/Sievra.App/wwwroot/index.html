@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en" class="antialiased">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Sievra — Clean File Manager &amp; Multi-Destination Sync</title>
+    <base href="/" />
+    <script>
+        (function () {
+            try {
+                var stored = localStorage.getItem('sievra_theme');
+                var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+                var isDark = stored === 'dark' || (!stored && prefersDark);
+                if (isDark) {
+                    document.documentElement.classList.add('dark');
+                }
+                var meta = document.querySelector('meta[name="color-scheme"]');
+                if (meta && (stored === 'dark' || stored === 'light')) {
+                    meta.setAttribute('content', stored);
+                }
+            } catch (e) { }
+        })();
+    </script>
+    <link rel="stylesheet" href="_content/Sievra.UI/css/app.css" />
+</head>
+<body class="h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-zinc-950 dark:text-zinc-100 font-sans">
+    <div id="app" class="h-screen w-screen flex items-center justify-center">
+        <div class="flex flex-col items-center gap-3 text-slate-500 dark:text-zinc-400">
+            <svg viewBox="0 0 32 32" class="w-10 h-10 rounded-xl shadow-sm" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <defs>
+                    <linearGradient id="sievraSplashGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stop-color="#0D9488" />
+                        <stop offset="100%" stop-color="#10B981" />
+                    </linearGradient>
+                </defs>
+                <rect width="32" height="32" rx="8" fill="url(#sievraSplashGrad)" />
+                <path d="M7.5 10.5H24.5" stroke="white" stroke-width="2.2" stroke-linecap="round" />
+                <path d="M10.5 15.5H21.5" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.92" />
+                <path d="M13.5 20.5H18.5" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.85" />
+                <circle cx="16" cy="25" r="1.8" fill="white" />
+            </svg>
+            <div class="text-xs font-medium">Starting Sievra...</div>
+        </div>
+    </div>
+
+    <div id="blazor-error-ui" role="alert">
+        <span>An unhandled error has occurred in the UI.</span>
+        <div>
+            <a href="" class="underline font-medium">Reload</a>
+            <button type="button" class="dismiss" onclick="document.getElementById('blazor-error-ui').style.display='none'">Dismiss</button>
+        </div>
+    </div>
+
+    <script src="_content/Sievra.UI/js/sievra-ui.js"></script>
+    <script src="_framework/blazor.webview.js" autostart="false"></script>
+</body>
+</html>

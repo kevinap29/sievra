@@ -1,0 +1,37 @@
+# .NET build artifacts
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.idea/
+TestResults/
+coverage/
+
+# Node / Tailwind build artifacts
+node_modules/
+npm-debug.log*
+
+# Bundled rclone binary & release packaging outputs
+src/Sievra.App/tools/rclone/
+artifacts/
+Releases/
+
+# Local SQLite / Secrets / Runtime data
+*.db
+*.db-wal
+*.db-shm
+*.key
+rclone.conf
+bisync-workdir/
+
+# SDLC plans & Graphify raw outputs
+.gemini/plans/
+graphify-out/
+!graphify-out/GRAPH_REPORT.md
+
+# OS junk
+.DS_Store
+Thumbs.db

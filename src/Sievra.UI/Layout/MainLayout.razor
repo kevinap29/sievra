@@ -1,0 +1,608 @@
+@inherits LayoutComponentBase
+@inject IMediator Mediator
+@inject IDaemonStateNotifier DaemonStateNotifier
+@inject IAppUpdateService UpdateService
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+@inject ToastService Toasts
+@inject WorkspaceUiState UiState
+@implements IDisposable
+
+<div class="h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-zinc-950 dark:text-zinc-100 font-sans select-none flex flex-col">
+    <!-- ==================== 1. TOP HEADER BAR ==================== -->
+    <header class="h-12 shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 flex items-center justify-between gap-3 z-30">
+        <!-- Left: Mobile Sidebar Toggle + Custom Sievra SVG Logo -->
+        <div class="flex items-center gap-2.5 min-w-0">
+            <button type="button"
+                    @onclick="ToggleMobileSidebar"
+                    aria-label="Toggle Menu"
+                    class="lg:hidden p-1.5 rounded-lg text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800">
+                <SievraIcon Name="panel-left" Class="w-4 h-4" />
+            </button>
+
+            <button type="button"
+                    @onclick='() => NavigateTo("/")'
+                    class="flex items-center gap-2 cursor-pointer group text-left">
+                <SievraIcon Name="sievra-logo" Class="w-7 h-7 shrink-0 shadow-sm rounded-lg" />
+                <span class="font-semibold text-sm tracking-tight text-slate-900 dark:text-zinc-100">Sievra</span>
+            </button>
+        </div>
+
+        <!-- Right: Daemon Status Pill + Sync All + Theme Toggle -->
+        <div class="flex items-center gap-2">
+            @{
+                var isRunning = _daemonStatus?.IsRunning ?? false;
+                var isBinaryMissing = _daemonStatus is not null && !_daemonStatus.IsRcloneBinaryPresent;
+                var endpoint = _daemonStatus?.EndpointDisplay ?? "Offline";
+                var pillClass = isRunning
+                    ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-100 dark:hover:bg-emerald-950/70"
+                    : isBinaryMissing
+                        ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800/60 hover:bg-rose-100 dark:hover:bg-rose-950/70"
+                        : "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800/60 hover:bg-amber-100 dark:hover:bg-amber-950/70";
+            }
+
+            <button type="button"
+                    disabled="@_togglingDaemon"
+                    @onclick="ToggleDaemonAsync"
+                    title="Click to start/stop rclone rcd"
+                    class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors disabled:opacity-60 @pillClass">
+                <span class="relative flex h-2 w-2">
+                    @if (isRunning)
+                    {
+                        <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                        <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                    }
+                    else if (isBinaryMissing)
+                    {
+                        <span class="relative inline-flex rounded-full h-2 w-2 bg-rose-500"></span>
+                    }
+                    else
+                    {
+                        <span class="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+                    }
+                </span>
+                <span class="font-mono text-2xs hidden sm:inline">
+                    @if (_togglingDaemon)
+                    {
+                        <span>rclone rcd • Updating...</span>
+                    }
+                    else if (isRunning)
+                    {
+                        <span>rclone rcd @endpoint • @(_daemonStatus?.ActiveTransfer is not null ? "Syncing" : "Ready")</span>
+                    }
+                    else if (isBinaryMissing)
+                    {
+                        <span>rclone.exe Missing</span>
+                    }
+                    else
+                    {
+                        <span>rclone rcd • Offline</span>
+                    }
+                </span>
+                <span class="font-mono text-2xs sm:hidden">
+                    @(isRunning ? "rcd ON" : "rcd OFF")
+                </span>
+            </button>
+
+            <button type="button"
+                    disabled="@_syncingAll"
+                    @onclick="SyncAllAsync"
+                    class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 dark:bg-teal-500 dark:hover:bg-teal-600 text-white shadow-sm transition-colors disabled:opacity-50">
+                <SievraIcon Name="refresh-cw" Class="@($"w-3.5 h-3.5 {(_syncingAll ? "animate-spin" : string.Empty)}")" />
+                <span class="hidden sm:inline">Sync All</span>
+            </button>
+
+            <button type="button"
+                    @onclick="ToggleThemeAsync"
+                    aria-label="Toggle Light / Dark Mode"
+                    title="Toggle Light / Dark Mode"
+                    class="h-8 w-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 border border-slate-200 dark:border-zinc-800 transition-colors">
+                <SievraIcon Name="@(_isDarkMode ? "sun" : "moon")" Class="w-4 h-4" />
+            </button>
+        </div>
+    </header>
+
+    <!-- ==================== 2. MAIN WORKSPACE SHELL ==================== -->
+    <div class="flex-1 flex min-h-0 overflow-hidden relative">
+        @if (_mobileSidebarOpen)
+        {
+            <div @onclick="CloseMobileSidebar" class="fixed inset-0 bg-black/40 z-30 lg:hidden" aria-hidden="true"></div>
+        }
+
+        <!-- FIXED LEFT NAVIGATION SIDEBAR -->
+        <aside class="fixed lg:static inset-y-12 left-0 z-40 w-52 shrink-0 bg-slate-50 dark:bg-zinc-950 border-r border-slate-200 dark:border-zinc-800 flex flex-col justify-between transform @(_mobileSidebarOpen ? "translate-x-0" : "-translate-x-full") lg:translate-x-0 transition-transform duration-200">
+            <div class="p-2.5 space-y-4 overflow-y-auto">
+                <nav class="space-y-1" aria-label="Workspace navigation">
+                    <div class="px-2.5 pt-1 pb-1.5 text-2xs font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Workspace</div>
+
+                    <button type="button"
+                            @onclick='() => NavigateTo("/")'
+                            class="@GetNavClass("explorer")">
+                        <span class="flex items-center gap-2.5">
+                            <SievraIcon Name="folder-tree" Class="w-4 h-4" />
+                            <span>Disk Explorer</span>
+                        </span>
+                    </button>
+
+                    <button type="button"
+                            @onclick='() => NavigateTo("/destinations")'
+                            class="@GetNavClass("destinations")">
+                        <span class="flex items-center gap-2.5">
+                            <SievraIcon Name="server" Class="w-4 h-4" />
+                            <span>Destinations</span>
+                        </span>
+                        <span class="px-1.5 py-0.5 rounded-full text-2xs font-mono @(IsActiveNav("destinations") ? "bg-teal-700/80 text-white" : "bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300")">
+                            @_remotesCount
+                        </span>
+                    </button>
+
+                    <button type="button"
+                            @onclick='() => NavigateTo("/pairs")'
+                            class="@GetNavClass("pairs")">
+                        <span class="flex items-center gap-2.5">
+                            <SievraIcon Name="arrow-left-right" Class="w-4 h-4" />
+                            <span>Sync Pairs</span>
+                        </span>
+                        <span class="px-1.5 py-0.5 rounded-full text-2xs font-mono @(IsActiveNav("pairs") ? "bg-teal-700/80 text-white" : "bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300")">
+                            @_pairsCount
+                        </span>
+                    </button>
+
+                    <button type="button"
+                            @onclick='() => NavigateTo("/ignores")'
+                            class="@GetNavClass("ignores")">
+                        <span class="flex items-center gap-2.5">
+                            <SievraIcon Name="filter-x" Class="w-4 h-4" />
+                            <span>Ignore Rules</span>
+                        </span>
+                        @if (_anyPairNeedsResync)
+                        {
+                            <span class="w-2 h-2 rounded-full bg-amber-500" title="Filter hash changed — Resync required"></span>
+                        }
+                    </button>
+
+                    <button type="button"
+                            @onclick='() => NavigateTo("/daemon")'
+                            class="@GetNavClass("daemon")">
+                        <span class="flex items-center gap-2.5">
+                            <SievraIcon Name="terminal" Class="w-4 h-4" />
+                            <span>Daemon & Logs</span>
+                        </span>
+                    </button>
+                </nav>
+
+                <!-- Quick Drive Overview -->
+                <div class="px-1 pt-2 border-t border-slate-200/80 dark:border-zinc-800/80 space-y-2">
+                    <div class="px-1.5 text-2xs font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Quick Drives</div>
+                    <div class="space-y-1.5">
+                        @if (_drives.Count == 0)
+                        {
+                            <div class="px-2 py-1 text-2xs text-slate-400 dark:text-zinc-500">No ready drives</div>
+                        }
+                        else
+                        {
+                            @foreach (var drive in _drives)
+                            {
+                                var usedPct = drive.TotalBytes > 0
+                                    ? (int)Math.Clamp(Math.Round((double)(drive.TotalBytes - drive.FreeBytes) / drive.TotalBytes * 100d), 0, 100)
+                                    : 0;
+                                <button type="button"
+                                        @onclick="() => JumpToDrive(drive)"
+                                        class="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-200/60 dark:hover:bg-zinc-800/60 transition-colors">
+                                    <div class="flex items-center justify-between text-2xs gap-1">
+                                        <span class="font-medium text-slate-700 dark:text-zinc-300 truncate">@drive.Label</span>
+                                        <span class="font-mono text-slate-400 shrink-0">@UiFormatters.FormatGigabytesCompact(drive.FreeBytes)</span>
+                                    </div>
+                                    <div class="w-full h-1 rounded-full bg-slate-200 dark:bg-zinc-800 mt-1 overflow-hidden">
+                                        <div class="h-full bg-teal-500 rounded-full" style="width:@(usedPct)%"></div>
+                                    </div>
+                                </button>
+                            }
+                        }
+                    </div>
+                </div>
+            </div>
+
+            <!-- Bottom Sidebar Quick Actions -->
+            <div class="p-2.5 border-t border-slate-200 dark:border-zinc-800 space-y-1.5">
+                <button type="button"
+                        @onclick="() => OpenAddSyncFolderModal(null)"
+                        class="w-full h-8 px-2.5 rounded-lg text-xs font-medium border border-dashed border-slate-300 dark:border-zinc-700 hover:border-teal-500 dark:hover:border-teal-500 hover:text-teal-600 dark:hover:text-teal-400 text-slate-600 dark:text-zinc-400 flex items-center justify-center gap-1.5 transition-colors">
+                    <SievraIcon Name="folder-plus" Class="w-3.5 h-3.5" />
+                    <span>Add Sync Folder</span>
+                </button>
+                <button type="button"
+                        @onclick="() => _showAboutModal = true"
+                        title="@(HasPendingUpdate ? "Update available — click to view" : "About Sievra & Third-Party Licenses")"
+                        class="w-full h-7 px-2.5 rounded-lg text-2xs font-medium text-slate-500 dark:text-zinc-400 hover:bg-slate-200/60 dark:hover:bg-zinc-800/60 flex items-center justify-center gap-1.5 transition-colors">
+                    <SievraIcon Name="book-open" Class="w-3 h-3" />
+                    <span>About & Licenses</span>
+                    @if (HasPendingUpdate)
+                    {
+                        <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0" title="Update available"></span>
+                    }
+                </button>
+            </div>
+        </aside>
+
+        <!-- MAIN CONTENT AREA -->
+        <main class="flex-1 min-w-0 bg-white dark:bg-zinc-900 flex flex-col overflow-hidden">
+            @Body
+        </main>
+    </div>
+
+    <!-- ==================== 3. COMPACT DESKTOP BOTTOM STATUS BAR ==================== -->
+    <footer class="h-7 shrink-0 border-t border-slate-200 dark:border-zinc-800 bg-slate-100 dark:bg-zinc-950 px-3 flex items-center justify-between text-2xs text-slate-600 dark:text-zinc-400">
+        <div class="flex items-center gap-3 truncate">
+            <span class="font-mono">@UiState.CurrentDriveSummary</span>
+            <span class="text-slate-300 dark:text-zinc-700">|</span>
+            <span>@_watchedCount watched folder@(_watchedCount == 1 ? string.Empty : "s")</span>
+            <span class="hidden sm:inline text-slate-300 dark:text-zinc-700">|</span>
+            <span class="hidden sm:inline font-mono text-teal-600 dark:text-teal-400">@_totalActiveRules active ignore rule@(_totalActiveRules == 1 ? string.Empty : "s")</span>
+        </div>
+
+        <div class="flex items-center gap-3 shrink-0">
+            @if (_daemonStatus?.ActiveTransfer is { } transfer)
+            {
+                <div class="flex items-center gap-2">
+                    <span class="font-mono text-teal-600 dark:text-teal-400 truncate max-w-[160px]">
+                        @transfer.PairName (@transfer.Percentage%)
+                    </span>
+                    <div class="w-20 h-1.5 rounded-full bg-slate-200 dark:bg-zinc-800 overflow-hidden">
+                        <div class="h-full bg-teal-600 dark:bg-teal-500 transition-all duration-150" style="width:@(Math.Clamp(transfer.Percentage, 0, 100))%"></div>
+                    </div>
+                </div>
+            }
+            <span class="font-mono hidden md:inline">@(_daemonStatus?.EndpointDisplay ?? "Offline")</span>
+        </div>
+    </footer>
+
+    <!-- ==================== SHARED MODALS & TOASTS ==================== -->
+    <AddSyncFolderModal IsOpen="@_showAddSyncModal"
+                        PrefillLocalPath="@_addSyncPrefillPath"
+                        OnClose="() => _showAddSyncModal = false"
+                        OnCreated="OnSyncPairCreatedAsync" />
+
+    <AddDestinationModal IsOpen="@_showAddDestModal"
+                         OnClose="() => _showAddDestModal = false"
+                         OnCreated="OnDestinationCreatedAsync" />
+
+    <AboutLicensesModal IsOpen="@_showAboutModal"
+                        DaemonStatus="@_daemonStatus"
+                        OnClose="() => _showAboutModal = false" />
+
+    <ToastStack />
+</div>
+
+@code {
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private bool _disposed;
+    private bool _isDarkMode;
+    private bool _mobileSidebarOpen;
+    private bool _togglingDaemon;
+    private bool _syncingAll;
+
+    private DaemonStatusDto? _daemonStatus;
+    private IReadOnlyList<DriveInfoDto> _drives = [];
+    private int _remotesCount;
+    private int _pairsCount;
+    private int _watchedCount;
+    private int _totalActiveRules;
+    private bool _anyPairNeedsResync;
+
+    private bool _showAddSyncModal;
+    private string? _addSyncPrefillPath;
+    private bool _showAddDestModal;
+    private bool _showAboutModal;
+
+    private bool HasPendingUpdate
+        => UpdateService.CurrentStatus.UpdateAvailable || UpdateService.CurrentStatus.IsReadyToApply;
+
+    protected override async Task OnInitializedAsync()
+    {
+        DaemonStateNotifier.StateChanged += HandleExternalStateChanged;
+        UpdateService.StatusChanged += HandleUpdateStatusChanged;
+        Navigation.LocationChanged += HandleLocationChanged;
+        UiState.OpenAddSyncFolderRequested += HandleOpenAddSyncRequested;
+        UiState.OpenAddDestinationRequested += HandleOpenAddDestRequested;
+        UiState.OpenAboutRequested += HandleOpenAboutRequested;
+        UiState.DataMutated += HandleExternalStateChanged;
+        UiState.DriveSummaryChanged += HandleDriveSummaryChanged;
+
+        await RefreshChromeAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                var theme = await JS.InvokeAsync<string>("sievraUi.initTheme");
+                _isDarkMode = string.Equals(theme, "dark", StringComparison.OrdinalIgnoreCase);
+                StateHasChanged();
+            }
+            catch
+            {
+                // Keep default theme if JS interop unavailable during pre-render.
+            }
+        }
+    }
+
+    private async Task RefreshChromeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!await _refreshLock.WaitAsync(0))
+        {
+            return;
+        }
+
+        try
+        {
+            var daemonTask = Mediator.SendAsync(new GetDaemonStatusQuery());
+            var drivesTask = Mediator.SendAsync(new GetDrivesQuery());
+            var remotesTask = Mediator.SendAsync(new GetRemotesQuery());
+            var pairsTask = Mediator.SendAsync(new GetSyncPairsQuery());
+
+            await Task.WhenAll(daemonTask, drivesTask, remotesTask, pairsTask);
+
+            var daemonRes = await daemonTask;
+            if (daemonRes.IsSuccess)
+            {
+                _daemonStatus = daemonRes.Value;
+            }
+
+            var drivesRes = await drivesTask;
+            if (drivesRes.IsSuccess && drivesRes.Value is not null)
+            {
+                _drives = drivesRes.Value;
+                if (_drives.Count > 0 && UiState.CurrentDriveSummary == "Scanning drives...")
+                {
+                    var d = _drives[0];
+                    UiState.SetDriveSummary($"{d.Id}\\ {UiFormatters.FormatBytes(d.FreeBytes)} free");
+                }
+            }
+
+            var remotesRes = await remotesTask;
+            if (remotesRes.IsSuccess && remotesRes.Value is not null)
+            {
+                _remotesCount = remotesRes.Value.Count;
+            }
+
+            var pairsRes = await pairsTask;
+            if (pairsRes.IsSuccess && pairsRes.Value is not null)
+            {
+                var pairs = pairsRes.Value;
+                _pairsCount = pairs.Count;
+                _watchedCount = pairs.Count(p => p.IsEnabled && !p.IsPaused);
+                _totalActiveRules = pairs.Sum(p => p.ActiveRuleCount);
+                _anyPairNeedsResync = pairs.Any(p => p.FilterHashChanged || p.RequiresResync);
+            }
+        }
+        catch
+        {
+            // Keep last known status smoothly.
+        }
+        finally
+        {
+            _refreshLock.Release();
+        }
+    }
+
+    private void HandleExternalStateChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(async () =>
+        {
+            await RefreshChromeAsync();
+            StateHasChanged();
+        });
+    }
+
+    private void HandleLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        _mobileSidebarOpen = false;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleDriveSummaryChanged()
+    {
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleUpdateStatusChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleOpenAddSyncRequested(string? prefillPath)
+    {
+        _ = InvokeAsync(() =>
+        {
+            OpenAddSyncFolderModal(prefillPath);
+            StateHasChanged();
+        });
+    }
+
+    private void HandleOpenAddDestRequested()
+    {
+        _ = InvokeAsync(() =>
+        {
+            _showAddDestModal = true;
+            StateHasChanged();
+        });
+    }
+
+    private void HandleOpenAboutRequested()
+    {
+        _ = InvokeAsync(() =>
+        {
+            _showAboutModal = true;
+            StateHasChanged();
+        });
+    }
+
+    private void OpenAddSyncFolderModal(string? prefillPath)
+    {
+        _addSyncPrefillPath = prefillPath;
+        _showAddSyncModal = true;
+    }
+
+    private async Task OnSyncPairCreatedAsync(SyncPairDto _)
+    {
+        await RefreshChromeAsync();
+        UiState.NotifyDataMutated();
+    }
+
+    private async Task OnDestinationCreatedAsync(RemoteDto _)
+    {
+        await RefreshChromeAsync();
+        UiState.NotifyDataMutated();
+    }
+
+    private async Task ToggleDaemonAsync()
+    {
+        if (_togglingDaemon)
+        {
+            return;
+        }
+
+        _togglingDaemon = true;
+        try
+        {
+            var start = !(_daemonStatus?.IsRunning ?? false);
+            var res = await Mediator.SendAsync(new ToggleDaemonCommand(start));
+            if (res.IsSuccess && res.Value is not null)
+            {
+                _daemonStatus = res.Value;
+                Toasts.ShowInfo(
+                    start ? "Daemon Started" : "Daemon Stopped",
+                    start
+                        ? $"rclone rcd listening on {res.Value.EndpointDisplay}."
+                        : "rclone rcd sidecar stopped cleanly.");
+            }
+            else
+            {
+                Toasts.ShowError("Daemon Action Failed", res.Error?.Message ?? "Unable to change rclone rcd state.");
+            }
+        }
+        finally
+        {
+            _togglingDaemon = false;
+        }
+    }
+
+    private async Task SyncAllAsync()
+    {
+        if (_syncingAll)
+        {
+            return;
+        }
+
+        _syncingAll = true;
+        try
+        {
+            var res = await Mediator.SendAsync(new TriggerSyncAllCommand());
+            if (res.IsSuccess)
+            {
+                if (res.Value == 0)
+                {
+                    Toasts.ShowInfo("Nothing to Sync", "No active (unpaused) sync pairs configured.");
+                }
+                else
+                {
+                    Toasts.ShowSuccess("Sync All Queued", $"Enqueued {res.Value} active sync pair(s).");
+                }
+            }
+            else
+            {
+                Toasts.ShowWarning("Sync All Unavailable", res.Error?.Message ?? "Failed to queue sync.");
+            }
+        }
+        finally
+        {
+            _syncingAll = false;
+        }
+    }
+
+    private async Task ToggleThemeAsync()
+    {
+        try
+        {
+            var next = await JS.InvokeAsync<string>("sievraUi.toggleTheme");
+            _isDarkMode = string.Equals(next, "dark", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            _isDarkMode = !_isDarkMode;
+        }
+    }
+
+    private void ToggleMobileSidebar() => _mobileSidebarOpen = !_mobileSidebarOpen;
+    private void CloseMobileSidebar() => _mobileSidebarOpen = false;
+
+    private void NavigateTo(string uri)
+    {
+        _mobileSidebarOpen = false;
+        Navigation.NavigateTo(uri);
+    }
+
+    private void JumpToDrive(DriveInfoDto drive)
+    {
+        _mobileSidebarOpen = false;
+        var rootPath = drive.Id.EndsWith('\\') ? drive.Id : drive.Id + "\\";
+        UiState.SetDriveSummary($"{drive.Id}\\ {UiFormatters.FormatBytes(drive.FreeBytes)} free");
+        UiState.RequestExplorerPath(rootPath);
+        if (!IsActiveNav("explorer"))
+        {
+            Navigation.NavigateTo("/");
+        }
+    }
+
+    private bool IsActiveNav(string nav)
+    {
+        var rel = Navigation.ToBaseRelativePath(Navigation.Uri).Trim('/').ToLowerInvariant();
+        return nav switch
+        {
+            "explorer" => string.IsNullOrEmpty(rel) || rel == "explorer",
+            "destinations" => rel.StartsWith("destinations"),
+            "pairs" => rel.StartsWith("pairs"),
+            "ignores" => rel.StartsWith("ignores"),
+            "daemon" => rel.StartsWith("daemon"),
+            _ => false
+        };
+    }
+
+    private string GetNavClass(string nav)
+    {
+        var active = IsActiveNav(nav);
+        return $"w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors {(active ? "bg-teal-600 text-white shadow-sm" : "text-slate-600 dark:text-zinc-400 hover:bg-slate-200/70 dark:hover:bg-zinc-800/70")}";
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        DaemonStateNotifier.StateChanged -= HandleExternalStateChanged;
+        UpdateService.StatusChanged -= HandleUpdateStatusChanged;
+        Navigation.LocationChanged -= HandleLocationChanged;
+        UiState.OpenAddSyncFolderRequested -= HandleOpenAddSyncRequested;
+        UiState.OpenAddDestinationRequested -= HandleOpenAddDestRequested;
+        UiState.OpenAboutRequested -= HandleOpenAboutRequested;
+        UiState.DataMutated -= HandleExternalStateChanged;
+        UiState.DriveSummaryChanged -= HandleDriveSummaryChanged;
+        _refreshLock.Dispose();
+    }
+}

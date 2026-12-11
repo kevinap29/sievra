@@ -1,0 +1,647 @@
+@page "/"
+@page "/explorer"
+@inject IMediator Mediator
+@inject IDaemonStateNotifier DaemonStateNotifier
+@inject ToastService Toasts
+@inject WorkspaceUiState UiState
+@implements IDisposable
+
+<div class="flex-1 flex min-h-0 overflow-hidden">
+    <!-- Left Local Drives Tree Pane -->
+    <div class="hidden md:flex w-60 shrink-0 border-r border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex-col overflow-y-auto p-2.5">
+        <div class="px-1.5 pb-2 text-2xs font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Local Drives</div>
+
+        @if (_loadingDrives)
+        {
+            <div class="px-2 py-4 flex items-center gap-2 text-xs text-slate-400 dark:text-zinc-500">
+                <SievraIcon Name="loader-2" Class="w-3.5 h-3.5 animate-spin text-teal-500" />
+                <span>Scanning drives...</span>
+            </div>
+        }
+        else if (_drives.Count == 0)
+        {
+            <div class="px-2 py-4 text-xs text-slate-400 dark:text-zinc-500">No ready local drives detected.</div>
+        }
+        else
+        {
+            <div class="space-y-1.5">
+                @foreach (var drive in _drives)
+                {
+                    var driveRoot = NormalizeDriveRoot(drive.Id);
+                    var isExpanded = _expandedPaths.Contains(driveRoot);
+                    var isLoading = _loadingNodes.Contains(driveRoot);
+                    var isActive = string.Equals(_currentPath, driveRoot, StringComparison.OrdinalIgnoreCase);
+                    var usedPct = drive.TotalBytes > 0
+                        ? (int)Math.Clamp(Math.Round((double)(drive.TotalBytes - drive.FreeBytes) / drive.TotalBytes * 100d), 0, 100)
+                        : 0;
+                    var barCls = usedPct > 85 ? "bg-rose-500" : usedPct > 70 ? "bg-amber-500" : "bg-teal-500";
+
+                    <div>
+                        <div @onclick="() => NavigateToPathAsync(driveRoot)"
+                             class="flex items-start gap-1.5 p-1.5 rounded-lg cursor-pointer transition-colors @(isActive ? "bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300" : "hover:bg-slate-200/60 dark:hover:bg-zinc-800/60")">
+                            <button type="button"
+                                    @onclick="() => ToggleExpandPathAsync(driveRoot, false)"
+                                    @onclick:stopPropagation="true"
+                                    aria-label="@($"Expand {drive.Label}")"
+                                    class="w-4 h-4 mt-0.5 flex items-center justify-center rounded hover:bg-slate-300/60 dark:hover:bg-zinc-700/60 shrink-0">
+                                @if (isLoading)
+                                {
+                                    <SievraIcon Name="loader-2" Class="w-3 h-3 animate-spin text-teal-500" />
+                                }
+                                else
+                                {
+                                    <SievraIcon Name="@(isExpanded ? "chevron-down" : "chevron-right")" Class="w-3 h-3 text-slate-400" />
+                                }
+                            </button>
+                            <SievraIcon Name="@(drive.IsRemovable ? "usb" : "hard-drive")" Class="w-4 h-4 mt-0.5 shrink-0 text-slate-500 dark:text-zinc-400" />
+                            <div class="min-w-0 flex-1">
+                                <div class="flex items-center justify-between gap-1">
+                                    <span class="text-xs font-medium truncate">@drive.Label</span>
+                                    <span class="text-2xs font-mono text-slate-400 shrink-0">@drive.FileSystem</span>
+                                </div>
+                                <div class="w-full h-1 rounded-full bg-slate-200 dark:bg-zinc-800 mt-1 overflow-hidden">
+                                    <div class="h-full @barCls rounded-full" style="width:@(usedPct)%"></div>
+                                </div>
+                                <div class="text-2xs font-mono text-slate-400 dark:text-zinc-500 mt-0.5">
+                                    @UiFormatters.FormatBytes(drive.FreeBytes) free / @UiFormatters.FormatBytes(drive.TotalBytes)
+                                </div>
+                            </div>
+                        </div>
+
+                        @if (isExpanded && _childrenMap.TryGetValue(driveRoot, out var driveFolders) && driveFolders.Count > 0)
+                        {
+                            <div class="mt-0.5">
+                                <ExplorerTreeBranch Folders="@driveFolders"
+                                                    Depth="1"
+                                                    CurrentPath="@_currentPath"
+                                                    ExpandedPaths="@_expandedPaths"
+                                                    LoadingPaths="@_loadingNodes"
+                                                    ChildrenMap="@_childrenMap"
+                                                    SyncPairRootPaths="@_syncPairRootPaths"
+                                                    OnNavigate="NavigateToEntryAsync"
+                                                    OnToggleExpand="ToggleExpandEntryAsync" />
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </div>
+
+    <!-- Right File Explorer Pane -->
+    <div class="flex-1 min-w-0 flex flex-col overflow-hidden">
+        <!-- Toolbar: Breadcrumbs + Search + Status + Sort + Sync This Folder -->
+        <div class="px-4 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+            <!-- Breadcrumbs -->
+            <div class="flex items-center gap-1 min-w-0">
+                @{
+                    var parentPath = UiFormatters.GetParentDirectory(_currentPath);
+                    var segments = UiFormatters.SplitPathSegments(_currentPath);
+                }
+                <button type="button"
+                        disabled="@(parentPath is null)"
+                        @onclick="() => { if (parentPath is not null) _ = NavigateToPathAsync(parentPath); }"
+                        aria-label="Up one level"
+                        title="Up one level"
+                        class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-30">
+                    <SievraIcon Name="arrow-up" Class="w-4 h-4" />
+                </button>
+                <div class="flex items-center gap-0.5 overflow-x-auto">
+                    @for (var i = 0; i < segments.Count; i++)
+                    {
+                        var seg = segments[i];
+                        var isLast = i == segments.Count - 1;
+                        if (i > 0)
+                        {
+                            <SievraIcon Name="chevron-right" Class="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        }
+                        <button type="button"
+                                @onclick="() => NavigateToPathAsync(seg.FullPath)"
+                                class="px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-xs truncate @(isLast ? "font-semibold text-slate-900 dark:text-zinc-100" : "text-slate-500 dark:text-zinc-400")">
+                            @seg.Label
+                        </button>
+                    }
+                </div>
+            </div>
+
+            <!-- Controls -->
+            <div class="flex flex-wrap items-center gap-2">
+                <div class="relative w-44 sm:w-48">
+                    <SievraIcon Name="search" Class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input type="text"
+                           @bind="_searchText"
+                           @bind:event="oninput"
+                           placeholder="Filter current folder..."
+                           aria-label="Filter current folder"
+                           class="w-full h-8 pl-8 pr-2.5 text-xs rounded-lg bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100 focus:border-teal-500 outline-none" />
+                </div>
+
+                <SievraSelect TValue="string"
+                              Options="@StatusFilterOptions"
+                              Value="@_statusFilter"
+                              ValueChanged="v => _statusFilter = v ?? AllStatus"
+                              Align="right"
+                              WrapperClass="w-36"
+                              MenuWidthClass="w-48"
+                              AriaLabel="Filter by sync status" />
+
+                <SievraSelect TValue="string"
+                              Options="@SortOptions"
+                              Value="@_sortBy"
+                              ValueChanged="v => _sortBy = v ?? SortName"
+                              Align="right"
+                              WrapperClass="w-36"
+                              MenuWidthClass="w-48"
+                              AriaLabel="Sort items" />
+
+                <button type="button"
+                        disabled="@string.IsNullOrWhiteSpace(_currentPath)"
+                        @onclick="() => UiState.RequestOpenAddSyncFolder(_currentPath)"
+                        class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm shrink-0 disabled:opacity-40">
+                    <SievraIcon Name="folder-plus" Class="w-3.5 h-3.5" />
+                    <span>+ Sync This Folder</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Sub-bar: Item count + active pair hint -->
+        <div class="px-4 py-1.5 bg-slate-50/60 dark:bg-zinc-950/40 border-b border-slate-100 dark:border-zinc-800/80 flex flex-wrap items-center justify-between gap-2 text-2xs text-slate-500 dark:text-zinc-400">
+            <span>@FilteredEntries.Count of @(_directory?.Entries.Count ?? 0) items</span>
+            <span class="font-mono">
+                @if (_directory?.ActivePairId is not null)
+                {
+                    <span>Paired: @_directory.ActivePairRemoteDisplay</span>
+                    @if (_directory.PairRequiresResync)
+                    {
+                        <span class="text-amber-600 dark:text-amber-400 font-semibold"> • --resync needed</span>
+                    }
+                }
+                else
+                {
+                    <span>Not synced yet</span>
+                }
+            </span>
+        </div>
+
+        <!-- File Table -->
+        <div class="flex-1 overflow-auto">
+            @if (_loadingDirectory)
+            {
+                <div class="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-400 dark:text-zinc-500">
+                    <SievraIcon Name="loader-2" Class="w-5 h-5 animate-spin text-teal-500" />
+                    <span>Loading directory contents...</span>
+                </div>
+            }
+            else if (!string.IsNullOrWhiteSpace(_directoryError))
+            {
+                <div class="m-6 p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/30 flex items-start gap-3 text-xs text-rose-700 dark:text-rose-300">
+                    <SievraIcon Name="shield-alert" Class="w-4 h-4 shrink-0 mt-0.5" />
+                    <div class="space-y-1">
+                        <div class="font-semibold">Unable to open folder</div>
+                        <p class="text-2xs">@_directoryError</p>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <table class="w-full text-left border-collapse">
+                    <thead class="sticky top-0 bg-slate-50 dark:bg-zinc-950 border-b border-slate-200 dark:border-zinc-800 text-2xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-500 z-10">
+                        <tr>
+                            <th class="py-2 pl-4 pr-2">Name</th>
+                            <th class="py-2 px-2">Sync / Ignore Status</th>
+                            <th class="py-2 px-2 text-right">Size</th>
+                            <th class="py-2 px-2 hidden sm:table-cell">Modified</th>
+                            <th class="py-2 pl-2 pr-4 text-right">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 dark:divide-zinc-800/70 text-xs">
+                        @{
+                            var rows = FilteredEntries;
+                        }
+                        @if (rows.Count == 0)
+                        {
+                            <tr>
+                                <td colspan="5" class="py-10 text-center text-slate-400 dark:text-zinc-500 text-xs">
+                                    No matching files or folders.
+                                </td>
+                            </tr>
+                        }
+                        else
+                        {
+                            @foreach (var item in rows)
+                            {
+                                var isIgnored = string.Equals(item.Status, SievraConstants.FileItemStatuses.Ignored, StringComparison.OrdinalIgnoreCase);
+                                var isIgnoreFile = !item.IsDirectory && UiFormatters.IsIgnoreFileName(item.Name);
+                                var iconName = item.IsProtected
+                                    ? "folder-lock"
+                                    : item.IsDirectory
+                                        ? "folder"
+                                        : isIgnoreFile
+                                            ? "file-sliders"
+                                            : "file-text";
+                                var iconColor = item.IsProtected
+                                    ? "text-rose-500"
+                                    : item.IsDirectory
+                                        ? (isIgnored ? "text-slate-400 dark:text-zinc-600" : "text-teal-600 dark:text-teal-400")
+                                        : isIgnoreFile
+                                            ? "text-emerald-500"
+                                            : "text-slate-400 dark:text-zinc-400";
+
+                                <tr @key="item.FullPath"
+                                    @ondblclick="() => { if (item.IsDirectory) _ = NavigateToEntryAsync(item); }"
+                                    class="group hover:bg-slate-50 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer @(isIgnored ? "opacity-65" : string.Empty)">
+                                    <td class="py-2 pl-4 pr-2">
+                                        <div class="flex items-center gap-2 min-w-0">
+                                            <SievraIcon Name="@iconName" Class="@($"w-4 h-4 shrink-0 {iconColor}")" />
+                                            <span class="font-medium truncate @(isIgnored ? "line-through decoration-slate-400" : string.Empty)">@item.Name</span>
+                                        </div>
+                                    </td>
+                                    <td class="py-2 px-2">
+                                        <StatusBadge Status="@item.Status" SubLabel="@item.IgnoredBySource" />
+                                    </td>
+                                    <td class="py-2 px-2 text-right font-mono text-2xs text-slate-500 dark:text-zinc-400 tabular-nums">
+                                        @(item.IsDirectory ? "--" : UiFormatters.FormatBytes(item.SizeBytes))
+                                    </td>
+                                    <td class="py-2 px-2 hidden sm:table-cell font-mono text-2xs text-slate-500 dark:text-zinc-400 tabular-nums">
+                                        @UiFormatters.FormatTimestamp(item.ModifiedUtc)
+                                    </td>
+                                    <td class="py-2 pl-2 pr-4 text-right">
+                                        <div class="inline-flex items-center gap-1">
+                                            @if (!item.IsProtected)
+                                            {
+                                                <button type="button"
+                                                        disabled="@(_togglingIgnorePath == item.FullPath)"
+                                                        @onclick="() => QuickToggleIgnoreAsync(item)"
+                                                        @onclick:stopPropagation="true"
+                                                        aria-label="@(isIgnored ? $"Unignore {item.Name}" : $"Ignore {item.Name}")"
+                                                        title="@(isIgnored ? "Toggle ignore rule" : "Add to ignore rules")"
+                                                        class="p-1.5 rounded-md hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-500 dark:text-zinc-400 disabled:opacity-40">
+                                                    @if (_togglingIgnorePath == item.FullPath)
+                                                    {
+                                                        <SievraIcon Name="loader-2" Class="w-3.5 h-3.5 animate-spin text-teal-500" />
+                                                    }
+                                                    else
+                                                    {
+                                                        <SievraIcon Name="@(isIgnored ? "eye-off" : "eye")" Class="w-3.5 h-3.5" />
+                                                    }
+                                                </button>
+                                            }
+                                            @if (item.IsDirectory)
+                                            {
+                                                <button type="button"
+                                                        @onclick="() => NavigateToEntryAsync(item)"
+                                                        @onclick:stopPropagation="true"
+                                                        aria-label="@($"Open {item.Name}")"
+                                                        title="Open folder"
+                                                        class="p-1.5 rounded-md hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-500 dark:text-zinc-400">
+                                                    <SievraIcon Name="arrow-right" Class="w-3.5 h-3.5" />
+                                                </button>
+                                            }
+                                        </div>
+                                    </td>
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    private const string AllStatus = "all";
+    private const string SortName = "name";
+
+    private static readonly IReadOnlyList<SelectOption<string>> StatusFilterOptions =
+    [
+        new(AllStatus, "All Items", Icon: "layers"),
+        new(SievraConstants.FileItemStatuses.Synced, "Synced", DotClass: "bg-emerald-500"),
+        new(SievraConstants.FileItemStatuses.Ignored, "Ignored", DotClass: "bg-slate-400"),
+        new(SievraConstants.FileItemStatuses.Modified, "Modified", DotClass: "bg-amber-500"),
+        new(SievraConstants.FileItemStatuses.Conflict, "Conflict", DotClass: "bg-rose-500"),
+        new(SievraConstants.FileItemStatuses.LocalOnly, "Local Only", DotClass: "bg-slate-400"),
+        new(SievraConstants.FileItemStatuses.AccessDenied, "Access Denied", DotClass: "bg-rose-500")
+    ];
+
+    private static readonly IReadOnlyList<SelectOption<string>> SortOptions =
+    [
+        new(SortName, "Name (A–Z)", Icon: "arrow-down-a-z"),
+        new("size", "Size", Icon: "hard-drive"),
+        new("status", "Sync Status", Icon: "check-circle-2"),
+        new("modified", "Date Modified", Icon: "clock")
+    ];
+
+    private bool _disposed;
+    private bool _loadingDrives = true;
+    private bool _loadingDirectory;
+    private IReadOnlyList<DriveInfoDto> _drives = [];
+    private DirectoryContentsDto? _directory;
+    private string? _directoryError;
+    private string _currentPath = string.Empty;
+
+    private string _searchText = string.Empty;
+    private string _statusFilter = AllStatus;
+    private string _sortBy = SortName;
+    private string? _togglingIgnorePath;
+
+    private readonly HashSet<string> _expandedPaths = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _loadingNodes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IReadOnlyList<FileSystemEntryDto>> _childrenMap = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _syncPairRootPaths = new(StringComparer.OrdinalIgnoreCase);
+
+    private IReadOnlyList<FileSystemEntryDto> FilteredEntries
+    {
+        get
+        {
+            if (_directory is null)
+            {
+                return [];
+            }
+
+            IEnumerable<FileSystemEntryDto> query = _directory.Entries;
+
+            if (!string.IsNullOrWhiteSpace(_searchText))
+            {
+                var term = _searchText.Trim();
+                query = query.Where(e => e.Name.Contains(term, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (!string.Equals(_statusFilter, AllStatus, StringComparison.OrdinalIgnoreCase))
+            {
+                query = query.Where(e => string.Equals(e.Status, _statusFilter, StringComparison.OrdinalIgnoreCase));
+            }
+
+            query = _sortBy switch
+            {
+                "size" => query.OrderByDescending(e => e.SizeBytes ?? -1L).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase),
+                "status" => query.OrderBy(e => e.Status, StringComparer.OrdinalIgnoreCase).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase),
+                "modified" => query.OrderByDescending(e => e.ModifiedUtc ?? DateTime.MinValue).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase),
+                _ => query.OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+            };
+
+            return query.ToList();
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        UiState.ExplorerPathRequested += HandleExplorerPathRequested;
+        UiState.DataMutated += HandleDataMutated;
+        DaemonStateNotifier.StateChanged += HandleDataMutated;
+
+        await LoadInitialAsync();
+    }
+
+    private async Task LoadInitialAsync()
+    {
+        _loadingDrives = true;
+        try
+        {
+            var drivesTask = Mediator.SendAsync(new GetDrivesQuery());
+            var pairsTask = Mediator.SendAsync(new GetSyncPairsQuery());
+            await Task.WhenAll(drivesTask, pairsTask);
+
+            var drivesRes = await drivesTask;
+            _drives = drivesRes.IsSuccess && drivesRes.Value is not null ? drivesRes.Value : [];
+
+            var pairsRes = await pairsTask;
+            UpdatePairRoots(pairsRes.IsSuccess && pairsRes.Value is not null ? pairsRes.Value : []);
+
+            var requested = UiState.ConsumePendingExplorerPath();
+            var startPath = requested
+                ?? (pairsRes.IsSuccess && pairsRes.Value is { Count: > 0 } ? pairsRes.Value[0].LocalPath : null)
+                ?? (_drives.Count > 0 ? NormalizeDriveRoot(_drives[0].Id) : null);
+
+            if (!string.IsNullOrWhiteSpace(startPath))
+            {
+                await NavigateToPathAsync(startPath);
+            }
+        }
+        finally
+        {
+            _loadingDrives = false;
+        }
+    }
+
+    private void UpdatePairRoots(IReadOnlyList<SyncPairDto> pairs)
+    {
+        _syncPairRootPaths.Clear();
+        foreach (var pair in pairs)
+        {
+            _syncPairRootPaths.Add(pair.LocalPath);
+        }
+    }
+
+    private async Task NavigateToEntryAsync(FileSystemEntryDto entry)
+    {
+        if (entry.IsProtected)
+        {
+            Toasts.ShowError("Access Denied", $"Cannot open '{entry.Name}'. Protected Windows OS folder handled safely.");
+            return;
+        }
+
+        if (entry.IsDirectory)
+        {
+            await NavigateToPathAsync(entry.FullPath);
+        }
+    }
+
+    private async Task NavigateToPathAsync(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        _loadingDirectory = true;
+        _directoryError = null;
+        try
+        {
+            var res = await Mediator.SendAsync(new GetDirectoryContentsQuery(path));
+            if (res.IsFailure || res.Value is null)
+            {
+                if (res.Error?.Code == SievraConstants.ErrorCodes.AccessDenied)
+                {
+                    Toasts.ShowError("Access Denied", res.Error.Message);
+                    return;
+                }
+
+                _directoryError = res.Error?.Message ?? $"Unable to open '{path}'.";
+                return;
+            }
+
+            _directory = res.Value;
+            _currentPath = res.Value.CurrentPath;
+            _childrenMap[_currentPath] = res.Value.Entries.Where(e => e.IsDirectory).ToList();
+
+            // Update bottom status bar drive summary
+            var drivePrefix = _currentPath.Length >= 2 ? _currentPath[..2] : string.Empty;
+            var matchingDrive = _drives.FirstOrDefault(d => d.Id.Equals(drivePrefix, StringComparison.OrdinalIgnoreCase));
+            if (matchingDrive is not null)
+            {
+                UiState.SetDriveSummary($"{matchingDrive.Id}\\ {UiFormatters.FormatBytes(matchingDrive.FreeBytes)} free");
+            }
+
+            // Expand ancestors lazily in tree
+            var segs = UiFormatters.SplitPathSegments(_currentPath);
+            for (var i = 0; i < segs.Count - 1; i++)
+            {
+                _expandedPaths.Add(segs[i].FullPath);
+            }
+        }
+        finally
+        {
+            _loadingDirectory = false;
+        }
+    }
+
+    private async Task ToggleExpandEntryAsync(FileSystemEntryDto entry)
+    {
+        await ToggleExpandPathAsync(entry.FullPath, entry.IsProtected);
+    }
+
+    private async Task ToggleExpandPathAsync(string path, bool isProtected)
+    {
+        if (isProtected)
+        {
+            Toasts.ShowError("Access Denied", $"Access to '{path}' is denied (Protected OS Folder). Handled safely.");
+            return;
+        }
+
+        if (_expandedPaths.Contains(path))
+        {
+            _expandedPaths.Remove(path);
+            return;
+        }
+
+        if (!_childrenMap.ContainsKey(path))
+        {
+            _loadingNodes.Add(path);
+            StateHasChanged();
+            try
+            {
+                var res = await Mediator.SendAsync(new GetDirectoryContentsQuery(path));
+                if (res.IsSuccess && res.Value is not null)
+                {
+                    _childrenMap[path] = res.Value.Entries.Where(e => e.IsDirectory).ToList();
+                    _expandedPaths.Add(path);
+                }
+                else
+                {
+                    Toasts.ShowError("Access Denied", res.Error?.Message ?? $"Cannot read '{path}'.");
+                }
+            }
+            finally
+            {
+                _loadingNodes.Remove(path);
+            }
+        }
+        else
+        {
+            _expandedPaths.Add(path);
+        }
+    }
+
+    private async Task QuickToggleIgnoreAsync(FileSystemEntryDto item)
+    {
+        if (_directory?.ActivePairId is not { } pairId)
+        {
+            Toasts.ShowInfo("Folder Not Synced", "Add this folder as a Sync Pair first before configuring ignore rules.");
+            return;
+        }
+
+        if (_togglingIgnorePath is not null)
+        {
+            return;
+        }
+
+        _togglingIgnorePath = item.FullPath;
+        try
+        {
+            var res = await Mediator.SendAsync(new QuickToggleIgnoreItemCommand(pairId, item.Name, item.IsDirectory));
+            if (res.IsFailure || res.Value is null)
+            {
+                Toasts.ShowError("Ignore Toggle Failed", res.Error?.Message ?? "Unable to update ignore rule.");
+                return;
+            }
+
+            if (res.Value.HashChanged)
+            {
+                Toasts.ShowWarning("Ignore Rules Updated", $"Toggled '{item.Name}'. Filter hash changed — --resync needed.");
+            }
+            else
+            {
+                Toasts.ShowInfo("Ignore Rules Updated", $"Updated ignore rule for '{item.Name}'.");
+            }
+
+            UiState.NotifyDataMutated();
+            await RefreshCurrentDirectorySilentlyAsync();
+        }
+        finally
+        {
+            _togglingIgnorePath = null;
+        }
+    }
+
+    private async Task RefreshCurrentDirectorySilentlyAsync()
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(_currentPath))
+        {
+            return;
+        }
+
+        var pairsRes = await Mediator.SendAsync(new GetSyncPairsQuery());
+        if (pairsRes.IsSuccess && pairsRes.Value is not null)
+        {
+            UpdatePairRoots(pairsRes.Value);
+        }
+
+        var res = await Mediator.SendAsync(new GetDirectoryContentsQuery(_currentPath));
+        if (res.IsSuccess && res.Value is not null)
+        {
+            _directory = res.Value;
+            _childrenMap[_currentPath] = res.Value.Entries.Where(e => e.IsDirectory).ToList();
+        }
+    }
+
+    private void HandleExplorerPathRequested(string path)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(async () =>
+        {
+            UiState.ConsumePendingExplorerPath();
+            await NavigateToPathAsync(path);
+            StateHasChanged();
+        });
+    }
+
+    private void HandleDataMutated()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(async () =>
+        {
+            await RefreshCurrentDirectorySilentlyAsync();
+            StateHasChanged();
+        });
+    }
+
+    private static string NormalizeDriveRoot(string driveId)
+        => driveId.EndsWith('\\') ? driveId : driveId + "\\";
+
+    public void Dispose()
+    {
+        _disposed = true;
+        UiState.ExplorerPathRequested -= HandleExplorerPathRequested;
+        UiState.DataMutated -= HandleDataMutated;
+        DaemonStateNotifier.StateChanged -= HandleDataMutated;
+    }
+}

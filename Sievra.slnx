@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Sievra.Shared.Kernel/Sievra.Shared.Kernel.csproj" />
+    <Project Path="src/Sievra.Contracts/Sievra.Contracts.csproj" />
+    <Project Path="src/Sievra.Infrastructure/Sievra.Infrastructure.csproj" />
+    <Project Path="src/Sievra.Features/Sievra.Features.csproj" />
+    <Project Path="src/Sievra.UI/Sievra.UI.csproj" />
+    <Project Path="src/Sievra.App/Sievra.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Sievra.Tests/Sievra.Tests.csproj" />
+  </Folder>
+</Solution>

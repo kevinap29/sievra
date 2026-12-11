@@ -1,0 +1,2231 @@
+<!DOCTYPE html>
+<html lang="en" class="antialiased">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sievra — Clean File Manager & Multi-Destination Sync</title>
+
+  <!-- Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
+          fontSize: {
+            '2xs': ['0.6875rem', { lineHeight: '1rem' }],
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Lucide Icons CDN -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <style>
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.6); }
+    .dark ::-webkit-scrollbar-thumb { background: rgba(82, 82, 91, 0.55); }
+    .dark ::-webkit-scrollbar-thumb:hover { background: rgba(113, 113, 122, 0.8); }
+
+    .dd-menu {
+      transform-origin: top center;
+      transition: opacity 130ms ease, transform 130ms ease;
+    }
+    .dd-menu.dd-closed {
+      opacity: 0;
+      transform: scale(0.97) translateY(-4px);
+      pointer-events: none;
+    }
+    .dd-menu.dd-open {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+      pointer-events: auto;
+    }
+  </style>
+</head>
+<body class="h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-zinc-950 dark:text-zinc-100 font-sans select-none flex flex-col">
+
+  <!-- ==================== 1. TOP HEADER BAR ==================== -->
+  <header class="h-12 shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 flex items-center justify-between gap-3 z-30">
+    <!-- Left: Mobile Sidebar Toggle + Custom Sievra SVG Logo -->
+    <div class="flex items-center gap-2.5 min-w-0">
+      <button onclick="toggleMobileSidebar()" class="lg:hidden p-1.5 rounded-lg text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800" title="Toggle Menu">
+        <i data-lucide="panel-left" class="w-4 h-4"></i>
+      </button>
+
+      <div class="flex items-center gap-2 cursor-pointer group" onclick="setView('explorer')">
+        <!-- Custom Sievra Logo: Geometric Precision Sieve + Clean Stream -->
+        <svg viewBox="0 0 32 32" class="w-7 h-7 shrink-0 shadow-sm rounded-lg" xmlns="http://www.w3.org/2000/svg" aria-label="Sievra Logo">
+          <defs>
+            <linearGradient id="sievraGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#0D9488"/>
+              <stop offset="100%" stop-color="#10B981"/>
+            </linearGradient>
+          </defs>
+          <rect width="32" height="32" rx="8" fill="url(#sievraGrad)"/>
+          <!-- Top sieve rim -->
+          <path d="M7.5 10.5H24.5" stroke="white" stroke-width="2.2" stroke-linecap="round"/>
+          <!-- Middle precision filter mesh (3 clean bars) -->
+          <path d="M10.5 15.5H21.5" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.92"/>
+          <path d="M13.5 20.5H18.5" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.85"/>
+          <!-- Clean filtered drop / synced node -->
+          <circle cx="16" cy="25" r="1.8" fill="white"/>
+        </svg>
+        <span class="font-semibold text-sm tracking-tight text-slate-900 dark:text-zinc-100">Sievra</span>
+      </div>
+    </div>
+
+    <!-- Right: Daemon Status Pill + Sync All + Theme Toggle -->
+    <div class="flex items-center gap-2">
+      <button id="daemon-pill" onclick="toggleDaemon()" class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-100 dark:hover:bg-emerald-950/70" title="Click to pause/resume rclone rcd">
+        <span id="daemon-dot" class="relative flex h-2 w-2">
+          <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+          <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+        </span>
+        <span id="daemon-text" class="font-mono text-2xs hidden sm:inline">rclone rcd 127.0.0.1:5572 • Ready</span>
+        <span class="font-mono text-2xs sm:hidden">rcd :5572</span>
+      </button>
+
+      <button onclick="syncAllPairs()" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 dark:bg-teal-500 dark:hover:bg-teal-600 text-white shadow-sm transition-colors">
+        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+        <span class="hidden sm:inline">Sync All</span>
+      </button>
+
+      <button onclick="toggleTheme()" class="h-8 w-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 border border-slate-200 dark:border-zinc-800 transition-colors" title="Toggle Light / Dark Mode">
+        <i id="theme-icon" data-lucide="moon" class="w-4 h-4"></i>
+      </button>
+    </div>
+  </header>
+
+  <!-- ==================== 2. MAIN WORKSPACE SHELL ==================== -->
+  <div class="flex-1 flex min-h-0 overflow-hidden relative">
+    <div id="mobile-backdrop" onclick="toggleMobileSidebar()" class="hidden fixed inset-0 bg-black/40 z-30 lg:hidden"></div>
+
+    <!-- FIXED LEFT NAVIGATION SIDEBAR -->
+    <aside id="left-sidebar" class="fixed lg:static inset-y-12 left-0 z-40 w-52 shrink-0 bg-slate-50 dark:bg-zinc-950 border-r border-slate-200 dark:border-zinc-800 flex flex-col justify-between transform -translate-x-full lg:translate-x-0 transition-transform duration-200">
+      <div class="p-2.5 space-y-4 overflow-y-auto">
+        <nav class="space-y-1">
+          <div class="px-2.5 pt-1 pb-1.5 text-2xs font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Workspace</div>
+          <button data-nav="explorer" onclick="setView('explorer')" class="nav-btn w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors">
+            <span class="flex items-center gap-2.5"><i data-lucide="folder-tree" class="w-4 h-4"></i> Disk Explorer</span>
+          </button>
+          <button data-nav="destinations" onclick="setView('destinations')" class="nav-btn w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors">
+            <span class="flex items-center gap-2.5"><i data-lucide="server" class="w-4 h-4"></i> Destinations</span>
+            <span id="nav-dest-badge" class="px-1.5 py-0.5 rounded-full text-2xs font-mono bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300">3</span>
+          </button>
+          <button data-nav="pairs" onclick="setView('pairs')" class="nav-btn w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors">
+            <span class="flex items-center gap-2.5"><i data-lucide="arrow-left-right" class="w-4 h-4"></i> Sync Pairs</span>
+            <span id="nav-pairs-badge" class="px-1.5 py-0.5 rounded-full text-2xs font-mono bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300">2</span>
+          </button>
+          <button data-nav="ignores" onclick="setView('ignores')" class="nav-btn w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors">
+            <span class="flex items-center gap-2.5"><i data-lucide="filter-x" class="w-4 h-4"></i> Ignore Rules</span>
+            <span id="nav-ignore-warn" class="hidden w-2 h-2 rounded-full bg-amber-500" title="Filter MD5 changed — Resync required"></span>
+          </button>
+          <button data-nav="daemon" onclick="setView('daemon')" class="nav-btn w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors">
+            <span class="flex items-center gap-2.5"><i data-lucide="terminal" class="w-4 h-4"></i> Daemon & Logs</span>
+          </button>
+        </nav>
+
+        <!-- Quick Drive Overview -->
+        <div class="px-1 pt-2 border-t border-slate-200/80 dark:border-zinc-800/80 space-y-2">
+          <div class="px-1.5 text-2xs font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Quick Drives</div>
+          <div id="sidebar-quick-drives" class="space-y-1.5"></div>
+        </div>
+      </div>
+
+      <!-- Bottom Sidebar Quick Action -->
+      <div class="p-2.5 border-t border-slate-200 dark:border-zinc-800 space-y-1.5">
+        <button onclick="openAddFolderModal('')" class="w-full h-8 px-2.5 rounded-lg text-xs font-medium border border-dashed border-slate-300 dark:border-zinc-700 hover:border-teal-500 dark:hover:border-teal-500 hover:text-teal-600 dark:hover:text-teal-400 text-slate-600 dark:text-zinc-400 flex items-center justify-center gap-1.5 transition-colors">
+          <i data-lucide="folder-plus" class="w-3.5 h-3.5"></i>
+          <span>Add Sync Folder</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT AREA -->
+    <main id="main-workspace" class="flex-1 min-w-0 bg-white dark:bg-zinc-900 flex flex-col overflow-hidden"></main>
+  </div>
+
+  <!-- ==================== 3. COMPACT DESKTOP BOTTOM STATUS BAR ==================== -->
+  <footer class="h-7 shrink-0 border-t border-slate-200 dark:border-zinc-800 bg-slate-100 dark:bg-zinc-950 px-3 flex items-center justify-between text-2xs text-slate-600 dark:text-zinc-400">
+    <div class="flex items-center gap-3 truncate">
+      <span id="sb-drive" class="font-mono">D:\ 410 GB free</span>
+      <span class="text-slate-300 dark:text-zinc-700">|</span>
+      <span id="sb-watched">2 watched folders</span>
+      <span class="hidden sm:inline text-slate-300 dark:text-zinc-700">|</span>
+      <span id="sb-rules" class="hidden sm:inline font-mono text-teal-600 dark:text-teal-400">0 active ignore rules</span>
+    </div>
+    <div class="flex items-center gap-3 shrink-0">
+      <div id="sb-progress-wrap" class="hidden items-center gap-2">
+        <span id="sb-progress-label" class="font-mono text-teal-600 dark:text-teal-400">Syncing...</span>
+        <div class="w-20 h-1.5 rounded-full bg-slate-200 dark:bg-zinc-800 overflow-hidden">
+          <div id="sb-progress-bar" class="h-full bg-teal-600 dark:bg-teal-500 transition-all duration-150" style="width: 0%"></div>
+        </div>
+      </div>
+      <span class="font-mono hidden md:inline">127.0.0.1:5572</span>
+    </div>
+  </footer>
+
+  <!-- ==================== 4. ADD SYNC FOLDER MODAL (MULTI-DESTINATION + REMOTE PICKER) ==================== -->
+  <div id="add-modal-overlay" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+    <div class="w-full max-w-lg rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-visible flex flex-col max-h-[90vh]">
+      <div class="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <i data-lucide="folder-sync" class="w-4 h-4 text-teal-600 dark:text-teal-400"></i>
+          <h3 class="text-sm font-semibold">Add Sync Folder</h3>
+        </div>
+        <button onclick="closeAddModal()" class="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="p-4 space-y-3.5 overflow-y-auto text-xs">
+        <div>
+          <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Quick Folder Preset (Auto-Scans Immediately)</label>
+          <div id="dd-modal-preset"></div>
+        </div>
+
+        <div>
+          <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Local Folder Path</label>
+          <input id="modal-local-input" type="text" oninput="onModalLocalInput(this.value)" placeholder="D:\Projects\MyProject" class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Destination Remote</label>
+            <div id="dd-modal-remote"></div>
+          </div>
+          <div>
+            <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Sync Direction</label>
+            <div id="dd-modal-direction"></div>
+          </div>
+        </div>
+
+        <!-- Remote Subfolder + Inline Remote Folder Picker -->
+        <div>
+          <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Remote Subfolder Path</label>
+          <div class="flex gap-1.5">
+            <input id="modal-remote-subpath" type="text" value="Backup/NewMicroSaaS" oninput="state.modalRemoteSubPath = this.value;" class="flex-1 h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+            <button type="button" onclick="toggleRemoteFolderPicker()" class="h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 shrink-0">
+              <i data-lucide="folder-search" class="w-3.5 h-3.5 text-teal-600 dark:text-teal-400"></i>
+              <span>Browse</span>
+            </button>
+          </div>
+          <div id="modal-remote-picker" class="hidden mt-2 p-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 space-y-2"></div>
+        </div>
+
+        <!-- Dynamic Auto-Detected Ignore Panel -->
+        <div id="modal-detected-ignores"></div>
+      </div>
+
+      <div class="px-4 py-3 bg-slate-50 dark:bg-zinc-950 border-t border-slate-200 dark:border-zinc-800 rounded-b-xl flex items-center justify-end gap-2">
+        <button onclick="closeAddModal()" class="h-8 px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800">Cancel</button>
+        <button onclick="confirmAddSyncFolder()" class="h-8 px-3.5 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm inline-flex items-center gap-1.5">
+          <i data-lucide="play" class="w-3.5 h-3.5"></i>
+          <span>Add & Start Initial Sync</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 5. ADD DESTINATION WIZARD MODAL ==================== -->
+  <div id="dest-modal-overlay" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+    <div class="w-full max-w-lg rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div class="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <i data-lucide="server" class="w-4 h-4 text-teal-600 dark:text-teal-400"></i>
+          <h3 class="text-sm font-semibold">Add Backup Destination</h3>
+        </div>
+        <button onclick="closeDestModal()" class="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="p-4 space-y-4 overflow-y-auto text-xs">
+        <!-- Provider Category Tabs -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2" id="dest-provider-tabs"></div>
+
+        <!-- Dynamic Provider Form -->
+        <div id="dest-provider-form" class="space-y-3"></div>
+
+        <!-- Zero-Knowledge Encryption Toggle -->
+        <div class="p-3 rounded-xl border border-teal-200/80 dark:border-teal-900/60 bg-teal-50/40 dark:bg-teal-950/20 flex items-center justify-between gap-3">
+          <div class="flex items-start gap-2.5">
+            <i data-lucide="shield-check" class="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5"></i>
+            <div>
+              <div class="font-semibold text-slate-800 dark:text-zinc-200">Zero-Knowledge Encryption (<span class="font-mono">rclone crypt</span>)</div>
+              <div class="text-2xs text-slate-500 dark:text-zinc-400 mt-0.5">Encrypt file contents & names locally before uploading.</div>
+            </div>
+          </div>
+          <button type="button" id="dest-crypt-toggle" onclick="toggleDestCrypt()" class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors bg-slate-300 dark:bg-zinc-700">
+            <span id="dest-crypt-knob" class="inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform translate-x-1"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="px-4 py-3 bg-slate-50 dark:bg-zinc-950 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+        <span class="text-2xs text-slate-400 dark:text-zinc-500 inline-flex items-center gap-1">
+          <i data-lucide="lock" class="w-3 h-3"></i> Saved in DPAPI-encrypted rclone.conf
+        </span>
+        <div class="flex items-center gap-2">
+          <button onclick="closeDestModal()" class="h-8 px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800">Cancel</button>
+          <button onclick="confirmAddDestination()" class="h-8 px-3.5 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm inline-flex items-center gap-1.5">
+            <i data-lucide="plug-zap" class="w-3.5 h-3.5"></i>
+            <span>Connect & Save</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 6. TOAST STACK ==================== -->
+  <div id="toast-container" class="fixed bottom-9 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-sm w-full"></div>
+
+  <!-- ==================== APPLICATION LOGIC ==================== -->
+  <script>
+    // =========================================================================
+    // 1. REUSABLE CUSTOM DROPDOWN ENGINE (ZERO NATIVE <select>)
+    // =========================================================================
+    const dropdownRegistry = {};
+    let openDropdownId = null;
+
+    function createCustomDropdown(containerId, config) {
+      const container = document.getElementById(containerId);
+      if (!container) return;
+      dropdownRegistry[containerId] = { ...config, focusedIndex: -1 };
+      renderDropdownInstance(containerId);
+    }
+
+    function renderDropdownInstance(containerId) {
+      const container = document.getElementById(containerId);
+      const cfg = dropdownRegistry[containerId];
+      if (!container || !cfg) return;
+
+      const selected = cfg.options.find(o => o.value === cfg.value) || cfg.options[0];
+      const isOpen = openDropdownId === containerId;
+      const alignClass = cfg.align === 'right' ? 'right-0' : 'left-0';
+      const widthClass = cfg.menuWidth || 'min-w-[220px] w-full';
+
+      container.className = `relative ${cfg.wrapperClass || ''}`;
+      container.innerHTML = `
+        <button type="button"
+          id="${containerId}-trigger"
+          onclick="toggleDropdown('${containerId}', event)"
+          onkeydown="handleDropdownKeydown('${containerId}', event)"
+          class="w-full h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 transition-colors outline-none
+                 bg-white dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700
+                 focus:border-teal-500 dark:focus:border-teal-500 text-slate-800 dark:text-zinc-200 shadow-sm">
+          <span class="flex items-center gap-2 min-w-0 truncate">
+            ${selected.dot ? `<span class="w-2 h-2 rounded-full shrink-0 ${selected.dot}"></span>` : ''}
+            ${selected.icon ? `<i data-lucide="${selected.icon}" class="w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-zinc-400"></i>` : ''}
+            <span class="truncate">${selected.label}</span>
+          </span>
+          <i data-lucide="chevron-down" class="w-3.5 h-3.5 shrink-0 text-slate-400 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}"></i>
+        </button>
+
+        <div id="${containerId}-menu"
+          class="dd-menu ${isOpen ? 'dd-open' : 'dd-closed'} absolute ${alignClass} mt-1.5 ${widthClass} z-50 rounded-xl border border-slate-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-xl py-1 max-h-64 overflow-y-auto">
+          ${cfg.options.map((opt, idx) => {
+            const active = opt.value === cfg.value;
+            const focused = idx === cfg.focusedIndex;
+            return `
+              <button type="button"
+                onclick="selectDropdownOption('${containerId}', '${opt.value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}', event)"
+                class="w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 transition-colors text-xs
+                       ${focused ? 'bg-teal-50 dark:bg-teal-950/60' : 'hover:bg-slate-100 dark:hover:bg-zinc-800/80'}
+                       ${active ? 'text-teal-700 dark:text-teal-300 font-medium' : 'text-slate-700 dark:text-zinc-200'}">
+                <div class="flex items-start gap-2 min-w-0 flex-1">
+                  ${opt.dot ? `<span class="w-2 h-2 rounded-full shrink-0 mt-1.5 ${opt.dot}"></span>` : ''}
+                  ${opt.icon ? `<i data-lucide="${opt.icon}" class="w-3.5 h-3.5 shrink-0 mt-0.5 ${active ? 'text-teal-500' : 'text-slate-400 dark:text-zinc-400'}"></i>` : ''}
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <span class="truncate">${opt.label}</span>
+                      ${opt.badge ? `<span class="px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border border-teal-200/70 dark:border-teal-800/60 font-mono text-2xs">${opt.badge}</span>` : ''}
+                    </div>
+                    ${opt.subtitle ? `<div class="text-2xs text-slate-400 dark:text-zinc-500 font-mono truncate mt-0.5">${opt.subtitle}</div>` : ''}
+                  </div>
+                </div>
+                ${active ? `<i data-lucide="check" class="w-3.5 h-3.5 shrink-0 text-teal-600 dark:text-teal-400"></i>` : ''}
+              </button>
+            `;
+          }).join('')}
+        </div>
+      `;
+      lucide.createIcons({ nodes: [container] });
+    }
+
+    function toggleDropdown(containerId, e) {
+      if (e) e.stopPropagation();
+      const prev = openDropdownId;
+      openDropdownId = openDropdownId === containerId ? null : containerId;
+      if (prev && prev !== containerId) {
+        dropdownRegistry[prev].focusedIndex = -1;
+        renderDropdownInstance(prev);
+      }
+      if (dropdownRegistry[containerId]) {
+        dropdownRegistry[containerId].focusedIndex = dropdownRegistry[containerId].options.findIndex(o => o.value === dropdownRegistry[containerId].value);
+        renderDropdownInstance(containerId);
+      }
+    }
+
+    function selectDropdownOption(containerId, value, e) {
+      if (e) e.stopPropagation();
+      const cfg = dropdownRegistry[containerId];
+      if (!cfg) return;
+      cfg.value = value;
+      openDropdownId = null;
+      cfg.focusedIndex = -1;
+      renderDropdownInstance(containerId);
+      if (cfg.onChange) cfg.onChange(value);
+    }
+
+    function handleDropdownKeydown(containerId, e) {
+      const cfg = dropdownRegistry[containerId];
+      if (!cfg) return;
+      if (e.key === 'Escape') {
+        openDropdownId = null;
+        cfg.focusedIndex = -1;
+        renderDropdownInstance(containerId);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (openDropdownId !== containerId) openDropdownId = containerId;
+        cfg.focusedIndex = (cfg.focusedIndex + 1) % cfg.options.length;
+        renderDropdownInstance(containerId);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (openDropdownId !== containerId) openDropdownId = containerId;
+        cfg.focusedIndex = (cfg.focusedIndex - 1 + cfg.options.length) % cfg.options.length;
+        renderDropdownInstance(containerId);
+      } else if (e.key === 'Enter' && openDropdownId === containerId) {
+        e.preventDefault();
+        const opt = cfg.options[cfg.focusedIndex];
+        if (opt) selectDropdownOption(containerId, opt.value);
+      }
+    }
+
+    document.addEventListener('click', () => {
+      if (openDropdownId) {
+        const prev = openDropdownId;
+        openDropdownId = null;
+        if (dropdownRegistry[prev]) {
+          dropdownRegistry[prev].focusedIndex = -1;
+          renderDropdownInstance(prev);
+        }
+      }
+    });
+
+    // =========================================================================
+    // 2. IGNORE PARSER & AUTO-DETECTION CATALOG
+    // =========================================================================
+    function convertGitignoreToRclone(rawPattern) {
+      const p = rawPattern.trim();
+      if (!p || p.startsWith('#')) return null;
+      if (p.startsWith('!')) return `+ ${p.slice(1)}`;
+      if (p.endsWith('/')) return `- ${p}**`;
+      if (!p.includes('/') && !p.startsWith('*') && !p.includes('.')) return `- ${p}/**`;
+      return `- ${p}`;
+    }
+
+    function computeMD5Like(text) {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < text.length; i++) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+      }
+      return ((h >>> 0).toString(16).padStart(8, '0') + 'c4a9e2b17f083d5a9e1c4b22').slice(0, 32);
+    }
+
+    const folderIgnoreCatalog = {
+      'D:\\Projects\\Sievra': [
+        { fileName: '.gitignore', enabled: true, expanded: false, rawRules: ['bin/', 'obj/', '.vs/', 'node_modules/', '*.user', '*.tmp', '!keep.env'] },
+        { fileName: '.dockerignore', enabled: true, expanded: false, rawRules: ['.git/', 'Dockerfile*', '*.md'] },
+        { fileName: '.gdignore', enabled: true, expanded: false, rawRules: ['local-cache/', 'sievra-dev.db-wal'] }
+      ],
+      'D:\\Projects\\DiskoninWeb': [
+        { fileName: '.gitignore', enabled: true, expanded: false, rawRules: ['node_modules/', '.svelte-kit/', 'build/', '.env', '*.log'] },
+        { fileName: '.prettierignore', enabled: true, expanded: false, rawRules: ['pnpm-lock.yaml', 'dist/'] }
+      ],
+      'D:\\Projects\\NewMicroSaaS': [
+        { fileName: '.gitignore', enabled: true, expanded: false, rawRules: ['bin/', 'obj/', 'node_modules/', '.env.local', 'dist/'] },
+        { fileName: '.dockerignore', enabled: true, expanded: false, rawRules: ['.git/', '*.log', '.vscode/'] }
+      ],
+      'D:\\Projects\\SvelteApp': [
+        { fileName: '.gitignore', enabled: true, expanded: false, rawRules: ['node_modules/', '.svelte-kit/', 'build/', '.env'] },
+        { fileName: '.prettierignore', enabled: true, expanded: false, rawRules: ['package-lock.json', 'static/vendor/'] }
+      ]
+    };
+
+    const devPresets = [
+      { id: 'node_modules/**', label: 'node_modules/**' },
+      { id: '.git/**', label: '.git/**' },
+      { id: 'bin/**', label: 'bin/**' },
+      { id: 'obj/**', label: 'obj/**' },
+      { id: 'dist/**', label: 'dist/**' },
+      { id: '*.tmp', label: '*.tmp' }
+    ];
+
+    const ignoreFileTypes = ['.gitignore', '.dockerignore', '.eslintignore', '.prettierignore', '.npmignore', '.gdignore'];
+
+    // =========================================================================
+    // 3. APPLICATION STATE, DESTINATIONS & MOCK FILESYSTEM
+    // =========================================================================
+    const state = {
+      theme: localStorage.getItem('sievra_theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
+      activeView: 'explorer',
+      daemonRunning: true,
+      currentPath: 'D:\\Projects\\Sievra',
+      explorerSearch: '',
+      explorerStatusFilter: 'all',
+      explorerSortBy: 'name',
+      expandedNodes: new Set(['D:', 'D:\\Projects']),
+      loadedNodes: new Set(['D:', 'D:\\Projects', 'D:\\Projects\\Sievra']),
+      loadingNodes: new Set(),
+      selectedPairId: 'pair-1',
+      pathTesterValue: 'src/UI/bin/Debug/app.dll',
+      logSearch: '',
+      logLevelFilter: 'All',
+      debounceCountdown: 0,
+      debounceTimer: null,
+      channelQueueCount: 0,
+      modalPresetPath: 'D:\\Projects\\NewMicroSaaS',
+      modalRemoteId: 'rem-gdrive',
+      modalRemoteSubPath: 'Backup/NewMicroSaaS',
+      modalSyncDirection: 'bisync',
+      modalShowPreview: false,
+      modalShowRemotePicker: false,
+      destProviderTab: 'drive',
+      destCryptEnabled: false,
+      destOAuthAuthorized: false
+    };
+
+    let destinations = [
+      {
+        id: 'rem-gdrive',
+        displayName: 'Google Drive Utama',
+        rcloneName: 'gdrive-utama',
+        providerType: 'drive',
+        providerLabel: 'Google Drive (OAuth2)',
+        hostDisplay: 'kevin@gmail.com',
+        usedGb: 42.5,
+        totalGb: 200,
+        isEncrypted: false,
+        status: 'Connected',
+        folders: ['Backup', 'Backup/Sievra', 'Backup/Projects', 'Archive']
+      },
+      {
+        id: 'rem-nas',
+        displayName: 'Synology NAS (LAN)',
+        rcloneName: 'nas-synology',
+        providerType: 'smb',
+        providerLabel: 'NAS SMB',
+        hostDisplay: '192.168.1.50/Backups',
+        usedGb: 1420,
+        totalGb: 4000,
+        isEncrypted: true,
+        status: 'Connected',
+        folders: ['DevBackups', 'DevBackups/DiskoninWeb', 'Photos', 'Vault']
+      },
+      {
+        id: 'rem-r2',
+        displayName: 'Cloudflare R2 Vault',
+        rcloneName: 'r2-vault',
+        providerType: 's3',
+        providerLabel: 'S3 / Cloudflare R2',
+        hostDisplay: 'sievra-archive.r2.cloudflarestorage.com',
+        usedGb: 18.2,
+        totalGb: 500,
+        isEncrypted: true,
+        status: 'Connected',
+        folders: ['cold-archive', 'projects']
+      }
+    ];
+
+    const drives = [
+      { id: 'C:', label: 'Local Disk (C:)', fs: 'NTFS', freeGb: 142, totalGb: 500, icon: 'hard-drive' },
+      { id: 'D:', label: 'Projects (D:)', fs: 'NTFS', freeGb: 410, totalGb: 1000, icon: 'hard-drive' },
+      { id: 'E:', label: 'Backup USB (E:)', fs: 'exFAT', freeGb: 46, totalGb: 64, icon: 'usb' }
+    ];
+
+    const virtualFS = {
+      'C:': [
+        { name: 'Users', path: 'C:\\Users', type: 'folder', sizeBytes: 0, size: '--', modified: '2026-12-10 09:12' },
+        { name: 'System Volume Information', path: 'C:\\System Volume Information', type: 'folder', protected: true, sizeBytes: 0, size: '--', modified: '2026-11-01 00:00' },
+        { name: 'Recovery', path: 'C:\\Recovery', type: 'folder', protected: true, sizeBytes: 0, size: '--', modified: '2026-11-01 00:00' }
+      ],
+      'C:\\Users': [{ name: 'Kevin', path: 'C:\\Users\\Kevin', type: 'folder', sizeBytes: 0, size: '--', modified: '2026-12-12 00:30' }],
+      'C:\\Users\\Kevin': [{ name: 'Documents', path: 'C:\\Users\\Kevin\\Documents', type: 'folder', sizeBytes: 0, size: '--', modified: '2026-12-12 00:25' }],
+      'C:\\Users\\Kevin\\Documents': [{ name: 'Notes', path: 'C:\\Users\\Kevin\\Documents\\Notes', type: 'folder', sizeBytes: 14800000, size: '14.2 MB', modified: '2026-12-12 00:20' }],
+      'C:\\Users\\Kevin\\Documents\\Notes': [
+        { name: 'Architecture-Ideas.md', path: 'C:\\Users\\Kevin\\Documents\\Notes\\Architecture-Ideas.md', type: 'file', ext: 'md', sizeBytes: 8600, size: '8.4 KB', modified: '2026-12-12 00:20' },
+        { name: 'Thumbs.db', path: 'C:\\Users\\Kevin\\Documents\\Notes\\Thumbs.db', type: 'file', ext: 'db', sizeBytes: 24500, size: '24 KB', modified: '2026-12-10 11:05' }
+      ],
+      'D:': [{ name: 'Projects', path: 'D:\\Projects', type: 'folder', sizeBytes: 0, size: '--', modified: '2026-12-12 00:50' }],
+      'D:\\Projects': [
+        { name: 'Sievra', path: 'D:\\Projects\\Sievra', type: 'folder', sizeBytes: 442000000, size: '442 MB', modified: '2026-12-12 00:50' },
+        { name: 'DiskoninWeb', path: 'D:\\Projects\\DiskoninWeb', type: 'folder', sizeBytes: 618000000, size: '618 MB', modified: '2026-12-11 21:40' },
+        { name: 'NewMicroSaaS', path: 'D:\\Projects\\NewMicroSaaS', type: 'folder', sizeBytes: 290000000, size: '290 MB', modified: '2026-12-11 19:15' },
+        { name: 'SvelteApp', path: 'D:\\Projects\\SvelteApp', type: 'folder', sizeBytes: 315000000, size: '315 MB', modified: '2026-12-10 16:00' }
+      ],
+      'D:\\Projects\\Sievra': [
+        { name: '.git', path: 'D:\\Projects\\Sievra\\.git', type: 'folder', sizeBytes: 18400000, size: '18.4 MB', modified: '2026-12-12 00:44' },
+        { name: 'src', path: 'D:\\Projects\\Sievra\\src', type: 'folder', sizeBytes: 4800000, size: '4.8 MB', modified: '2026-12-12 00:50' },
+        { name: 'bin', path: 'D:\\Projects\\Sievra\\bin', type: 'folder', sizeBytes: 68200000, size: '68.2 MB', modified: '2026-12-12 00:49' },
+        { name: 'obj', path: 'D:\\Projects\\Sievra\\obj', type: 'folder', sizeBytes: 41500000, size: '41.5 MB', modified: '2026-12-12 00:49' },
+        { name: 'node_modules', path: 'D:\\Projects\\Sievra\\node_modules', type: 'folder', sizeBytes: 310000000, size: '310 MB', modified: '2026-12-09 14:22' },
+        { name: '.gitignore', path: 'D:\\Projects\\Sievra\\.gitignore', type: 'file', ext: 'ignore', sizeBytes: 610, size: '0.6 KB', modified: '2026-12-12 00:40' },
+        { name: '.dockerignore', path: 'D:\\Projects\\Sievra\\.dockerignore', type: 'file', ext: 'ignore', sizeBytes: 300, size: '0.3 KB', modified: '2026-12-11 22:10' },
+        { name: '.gdignore', path: 'D:\\Projects\\Sievra\\.gdignore', type: 'file', ext: 'ignore', sizeBytes: 210, size: '0.2 KB', modified: '2026-12-11 22:15' },
+        { name: 'Sievra.slnx', path: 'D:\\Projects\\Sievra\\Sievra.slnx', type: 'file', ext: 'slnx', sizeBytes: 1120, size: '1.1 KB', modified: '2026-12-12 00:48' },
+        { name: 'appsettings.json', path: 'D:\\Projects\\Sievra\\appsettings.json', type: 'file', ext: 'json', sizeBytes: 1840, size: '1.8 KB', modified: '2026-12-12 01:02', fileStatus: 'Modified' },
+        { name: 'README.conflict1.md', path: 'D:\\Projects\\Sievra\\README.conflict1.md', type: 'file', ext: 'md', sizeBytes: 4200, size: '4.1 KB', modified: '2026-12-12 00:59', fileStatus: 'Conflict' },
+        { name: 'debug.tmp', path: 'D:\\Projects\\Sievra\\debug.tmp', type: 'file', ext: 'tmp', sizeBytes: 32000, size: '32 KB', modified: '2026-12-12 00:41' }
+      ],
+      'D:\\Projects\\Sievra\\src': [
+        { name: 'App.razor', path: 'D:\\Projects\\Sievra\\src\\App.razor', type: 'file', ext: 'cs', sizeBytes: 2400, size: '2.4 KB', modified: '2026-12-12 00:50' },
+        { name: 'MauiProgram.cs', path: 'D:\\Projects\\Sievra\\src\\MauiProgram.cs', type: 'file', ext: 'cs', sizeBytes: 3100, size: '3.1 KB', modified: '2026-12-12 00:47' }
+      ],
+      'D:\\Projects\\DiskoninWeb': [
+        { name: 'node_modules', path: 'D:\\Projects\\DiskoninWeb\\node_modules', type: 'folder', sizeBytes: 540000000, size: '540 MB', modified: '2026-12-11 20:00' },
+        { name: '.svelte-kit', path: 'D:\\Projects\\DiskoninWeb\\.svelte-kit', type: 'folder', sizeBytes: 22000000, size: '22 MB', modified: '2026-12-11 21:38' },
+        { name: 'src', path: 'D:\\Projects\\DiskoninWeb\\src', type: 'folder', sizeBytes: 6200000, size: '6.2 MB', modified: '2026-12-11 21:40' },
+        { name: '.gitignore', path: 'D:\\Projects\\DiskoninWeb\\.gitignore', type: 'file', ext: 'ignore', sizeBytes: 510, size: '0.5 KB', modified: '2026-12-10 10:15' },
+        { name: 'package.json', path: 'D:\\Projects\\DiskoninWeb\\package.json', type: 'file', ext: 'json', sizeBytes: 1900, size: '1.9 KB', modified: '2026-12-11 21:00' }
+      ],
+      'D:\\Projects\\NewMicroSaaS': [
+        { name: 'bin', path: 'D:\\Projects\\NewMicroSaaS\\bin', type: 'folder', sizeBytes: 42000000, size: '42 MB', modified: '2026-12-11 19:10' },
+        { name: 'node_modules', path: 'D:\\Projects\\NewMicroSaaS\\node_modules', type: 'folder', sizeBytes: 240000000, size: '240 MB', modified: '2026-12-11 18:50' },
+        { name: '.gitignore', path: 'D:\\Projects\\NewMicroSaaS\\.gitignore', type: 'file', ext: 'ignore', sizeBytes: 410, size: '0.4 KB', modified: '2026-12-11 18:00' },
+        { name: 'Program.cs', path: 'D:\\Projects\\NewMicroSaaS\\Program.cs', type: 'file', ext: 'cs', sizeBytes: 1600, size: '1.6 KB', modified: '2026-12-11 19:15' }
+      ],
+      'D:\\Projects\\SvelteApp': [
+        { name: 'node_modules', path: 'D:\\Projects\\SvelteApp\\node_modules', type: 'folder', sizeBytes: 310000000, size: '310 MB', modified: '2026-12-10 15:40' },
+        { name: '.gitignore', path: 'D:\\Projects\\SvelteApp\\.gitignore', type: 'file', ext: 'ignore', sizeBytes: 400, size: '0.4 KB', modified: '2026-12-10 15:00' },
+        { name: 'svelte.config.js', path: 'D:\\Projects\\SvelteApp\\svelte.config.js', type: 'file', ext: 'js', sizeBytes: 900, size: '0.9 KB', modified: '2026-12-10 16:00' }
+      ],
+      'E:': [{ name: 'Keys-Backup.txt', path: 'E:\\Keys-Backup.txt', type: 'file', ext: 'txt', sizeBytes: 2100, size: '2.1 KB', modified: '2026-10-05 14:12' }]
+    };
+
+    function cloneCatalogForPath(path) {
+      return (folderIgnoreCatalog[path] || []).map(f => ({ ...f, rawRules: [...f.rawRules] }));
+    }
+
+    function buildFilterTextForPair(pair) {
+      const sections = [];
+      if (pair.autoWatchIgnoreFiles) {
+        pair.detectedIgnoreFiles
+          .filter(f => f.enabled && pair.enabledIgnoreTypes.has(f.fileName))
+          .forEach(f => {
+            const lines = f.rawRules.map(convertGitignoreToRclone).filter(Boolean);
+            if (lines.length) sections.push(`# --- Auto-imported from ${f.fileName} ---\n${lines.join('\n')}`);
+          });
+      }
+      if (pair.enabledPresets.size) {
+        const lines = Array.from(pair.enabledPresets).map(p => `- ${p}`);
+        sections.push(`# --- Dev Presets ---\n${lines.join('\n')}`);
+      }
+      const customLines = pair.customRulesText
+        .split('\n')
+        .map(l => l.trim())
+        .filter(Boolean)
+        .map(l => (l.startsWith('- ') || l.startsWith('+ ')) ? l : convertGitignoreToRclone(l))
+        .filter(Boolean);
+      if (customLines.length) {
+        sections.push(`# --- Custom Rules ---\n${customLines.join('\n')}`);
+      }
+      return sections.join('\n\n') || '# No active ignore rules';
+    }
+
+    let syncPairs = [
+      {
+        id: 'pair-1',
+        name: 'Sievra',
+        localPath: 'D:\\Projects\\Sievra',
+        remoteId: 'rem-gdrive',
+        remotePath: 'gdrive-utama:Backup/Sievra',
+        direction: 'bisync',
+        conflictPolicy: 'none',
+        status: 'Synced',
+        paused: false,
+        lastSync: '2 mins ago',
+        autoWatchIgnoreFiles: true,
+        enabledIgnoreTypes: new Set(ignoreFileTypes),
+        detectedIgnoreFiles: cloneCatalogForPath('D:\\Projects\\Sievra'),
+        enabledPresets: new Set(['*.tmp']),
+        customRulesText: '',
+        savedHash: ''
+      },
+      {
+        id: 'pair-2',
+        name: 'DiskoninWeb',
+        localPath: 'D:\\Projects\\DiskoninWeb',
+        remoteId: 'rem-nas',
+        remotePath: 'nas-synology:DevBackups/DiskoninWeb',
+        direction: 'bisync',
+        conflictPolicy: 'newer',
+        status: 'Synced',
+        paused: false,
+        lastSync: '14 mins ago',
+        autoWatchIgnoreFiles: true,
+        enabledIgnoreTypes: new Set(ignoreFileTypes),
+        detectedIgnoreFiles: cloneCatalogForPath('D:\\Projects\\DiskoninWeb'),
+        enabledPresets: new Set(),
+        customRulesText: '',
+        savedHash: ''
+      }
+    ];
+    syncPairs.forEach(p => { p.savedHash = computeMD5Like(buildFilterTextForPair(p)); });
+
+    let logs = [
+      { time: '01:02:10', level: 'Info', msg: 'rclone rcd listening on 127.0.0.1:5572 (PID 16420) — config unlocked via DPAPI' },
+      { time: '01:02:11', level: 'Info', msg: 'Auto-imported 12 rules for [Sievra] from .gitignore, .dockerignore, .gdignore' },
+      { time: '01:02:12', level: 'Debounce/Watcher', msg: 'FileSystemWatcher attached to 2 pairs (5s debounce + auto-watch ignore files ON)' },
+      { time: '01:03:02', level: 'Info', msg: 'POST /sync/bisync [Sievra] → gdrive-utama:Backup/Sievra completed (14,102 ignored files skipped)' }
+    ];
+
+    // =========================================================================
+    // 4. FILTER MATCHING & HELPERS
+    // =========================================================================
+    function getPairById(id) { return syncPairs.find(p => p.id === id) || syncPairs[0]; }
+    function getPairForPath(path) { return syncPairs.find(p => path === p.localPath || path.startsWith(p.localPath + '\\')); }
+    function getDestById(id) { return destinations.find(d => d.id === id) || destinations[0]; }
+
+    function getProviderIcon(type) {
+      const map = { drive: 'cloud', smb: 'hard-drive', sftp: 'terminal', s3: 'database', local: 'usb' };
+      return map[type] || 'server';
+    }
+
+    function getActiveRuleEntries(pair) {
+      const entries = [];
+      if (pair.autoWatchIgnoreFiles) {
+        pair.detectedIgnoreFiles
+          .filter(f => f.enabled && pair.enabledIgnoreTypes.has(f.fileName))
+          .forEach(f => {
+            f.rawRules.forEach(raw => {
+              const rclone = convertGitignoreToRclone(raw);
+              if (rclone) entries.push({ source: f.fileName, raw, rclone });
+            });
+          });
+      }
+      pair.enabledPresets.forEach(p => entries.push({ source: 'Preset', raw: p, rclone: `- ${p}` }));
+      pair.customRulesText.split('\n').map(l => l.trim()).filter(Boolean).forEach(raw => {
+        const rclone = (raw.startsWith('- ') || raw.startsWith('+ ')) ? raw : convertGitignoreToRclone(raw);
+        if (rclone) entries.push({ source: 'Manual', raw, rclone });
+      });
+      return entries;
+    }
+
+    function matchPathAgainstPair(pair, targetPath) {
+      if (!pair) return null;
+      let rel = targetPath.replace(/\\/g, '/');
+      const base = pair.localPath.replace(/\\/g, '/');
+      if (rel.startsWith(base + '/')) rel = rel.slice(base.length + 1);
+      const parts = rel.split('/');
+      const fileName = parts[parts.length - 1];
+
+      const entries = getActiveRuleEntries(pair);
+      for (const entry of entries) {
+        if (entry.rclone.startsWith('+ ')) {
+          const inc = entry.rclone.slice(2);
+          if (fileName === inc || rel === inc) return null;
+          continue;
+        }
+        const pat = entry.rclone.replace(/^- /, '');
+        if (pat.endsWith('/**')) {
+          const dir = pat.slice(0, -3);
+          if (parts.includes(dir)) return entry;
+        } else if (pat.startsWith('*.')) {
+          if (fileName.endsWith(pat.slice(1))) return entry;
+        } else if (pat.includes('*')) {
+          const regex = new RegExp('^' + pat.replace(/\./g, '\\.').replace(/\*/g, '.*') + '$');
+          if (regex.test(fileName) || regex.test(rel)) return entry;
+        } else {
+          if (fileName === pat || rel === pat || parts.includes(pat)) return entry;
+        }
+      }
+      return null;
+    }
+
+    function checkPairHashChanged(pair) {
+      return computeMD5Like(buildFilterTextForPair(pair)) !== pair.savedHash;
+    }
+
+    function markPairFilterDirty(pair) {
+      if (checkPairHashChanged(pair)) {
+        if (pair.status !== 'Syncing' && !pair.paused) pair.status = 'Resync Required';
+      } else if (pair.status === 'Resync Required') {
+        pair.status = 'Synced';
+      }
+    }
+
+    function addLog(level, msg) {
+      const time = new Date().toTimeString().split(' ')[0];
+      logs.unshift({ time, level, msg });
+      if (state.activeView === 'daemon') updateLogsList();
+    }
+
+    function showToast(title, message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const icons = {
+        info: '<i data-lucide="info" class="w-4 h-4 text-teal-500 shrink-0 mt-0.5"></i>',
+        success: '<i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-500 shrink-0 mt-0.5"></i>',
+        warning: '<i data-lucide="alert-triangle" class="w-4 h-4 text-amber-500 shrink-0 mt-0.5"></i>',
+        error: '<i data-lucide="shield-alert" class="w-4 h-4 text-rose-500 shrink-0 mt-0.5"></i>'
+      };
+      const borders = {
+        info: 'border-teal-200 dark:border-teal-800/70',
+        success: 'border-emerald-200 dark:border-emerald-800/70',
+        warning: 'border-amber-200 dark:border-amber-800/70',
+        error: 'border-rose-200 dark:border-rose-800/70'
+      };
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto p-3 rounded-xl border ${borders[type]} bg-white dark:bg-zinc-900 shadow-lg flex items-start gap-2.5 transition-all duration-200`;
+      el.innerHTML = `${icons[type]}<div class="min-w-0 flex-1"><div class="text-xs font-semibold">${title}</div><div class="text-2xs text-slate-500 dark:text-zinc-400 mt-0.5 leading-relaxed">${message}</div></div>`;
+      container.appendChild(el);
+      lucide.createIcons({ nodes: [el] });
+      setTimeout(() => { el.classList.add('opacity-0', 'translate-y-2'); setTimeout(() => el.remove(), 220); }, 3500);
+    }
+
+    function renderBadge(status, subLabel = '') {
+      const map = {
+        'Synced': { cls: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/60', icon: 'check-circle-2' },
+        'Connected': { cls: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/60', icon: 'check-circle-2' },
+        'Syncing': { cls: 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400 border-teal-200 dark:border-teal-800/60', icon: 'loader-2', spin: true },
+        'Resync Required': { cls: 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800/60', icon: 'alert-triangle' },
+        'Modified': { cls: 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800/60', icon: 'file-edit' },
+        'Conflict': { cls: 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800/60', icon: 'git-pull-request-closed' },
+        'Paused': { cls: 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-700', icon: 'pause-circle' },
+        'Ignored': { cls: 'bg-slate-100 dark:bg-zinc-800/70 text-slate-500 dark:text-zinc-400 border-slate-200 dark:border-zinc-700/70', icon: 'eye-off' },
+        'Access Denied': { cls: 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800/60', icon: 'lock' },
+        'Local Only': { cls: 'bg-slate-100 dark:bg-zinc-800/60 text-slate-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-700', icon: 'hard-drive' }
+      };
+      const cfg = map[status] || map['Local Only'];
+      return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium border ${cfg.cls}">
+        <i data-lucide="${cfg.icon}" class="w-3 h-3 ${cfg.spin ? 'animate-spin' : ''}"></i>
+        <span>${status}${subLabel ? ` (${subLabel})` : ''}</span>
+      </span>`;
+    }
+
+    // =========================================================================
+    // 5. THEME & NAVIGATION
+    // =========================================================================
+    function applyTheme() {
+      document.documentElement.classList.toggle('dark', state.theme === 'dark');
+      localStorage.setItem('sievra_theme', state.theme);
+      const icon = document.getElementById('theme-icon');
+      if (icon) {
+        icon.setAttribute('data-lucide', state.theme === 'dark' ? 'sun' : 'moon');
+        lucide.createIcons({ nodes: [icon.parentElement] });
+      }
+    }
+
+    function toggleTheme() { state.theme = state.theme === 'dark' ? 'light' : 'dark'; applyTheme(); }
+
+    function toggleMobileSidebar() {
+      const sb = document.getElementById('left-sidebar');
+      const bd = document.getElementById('mobile-backdrop');
+      const closed = sb.classList.contains('-translate-x-full');
+      sb.classList.toggle('-translate-x-full', !closed);
+      bd.classList.toggle('hidden', !closed);
+    }
+
+    function setView(view) {
+      state.activeView = view;
+      if (window.innerWidth < 1024) {
+        document.getElementById('left-sidebar').classList.add('-translate-x-full');
+        document.getElementById('mobile-backdrop').classList.add('hidden');
+      }
+      renderChrome();
+      mountCurrentViewShell();
+    }
+
+    function toggleDaemon() {
+      state.daemonRunning = !state.daemonRunning;
+      const pill = document.getElementById('daemon-pill');
+      const dot = document.getElementById('daemon-dot');
+      const text = document.getElementById('daemon-text');
+      if (state.daemonRunning) {
+        pill.className = 'inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-100 dark:hover:bg-emerald-950/70';
+        dot.innerHTML = `<span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span><span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>`;
+        text.textContent = 'rclone rcd 127.0.0.1:5572 • Ready';
+        addLog('Info', 'rclone rcd daemon resumed on 127.0.0.1:5572');
+      } else {
+        pill.className = 'inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800/60 hover:bg-amber-100 dark:hover:bg-amber-950/70';
+        dot.innerHTML = `<span class="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>`;
+        text.textContent = 'rclone rcd 127.0.0.1:5572 • Paused';
+        addLog('Warning', 'rclone rcd daemon paused by user.');
+      }
+      if (state.activeView === 'daemon') updateDaemonStatusCards();
+    }
+
+    // =========================================================================
+    // 6. VIEW 1: DISK EXPLORER
+    // =========================================================================
+    function mountExplorerShell() {
+      const main = document.getElementById('main-workspace');
+      main.innerHTML = `
+        <div class="flex-1 flex min-h-0 overflow-hidden">
+          <div class="hidden md:flex w-60 shrink-0 border-r border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex-col overflow-y-auto p-2.5">
+            <div class="px-1.5 pb-2 text-2xs font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Local Drives</div>
+            <div id="explorer-drive-tree" class="space-y-1.5"></div>
+          </div>
+
+          <div class="flex-1 min-w-0 flex flex-col overflow-hidden">
+            <div class="px-4 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+              <div id="explorer-breadcrumbs" class="flex items-center gap-1 min-w-0"></div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <div class="relative w-44 sm:w-48">
+                  <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+                  <input id="explorer-search-input" type="text" value="${state.explorerSearch}"
+                    oninput="state.explorerSearch = this.value.trim().toLowerCase(); updateExplorerTable();"
+                    placeholder="Filter current folder..."
+                    class="w-full h-8 pl-8 pr-2.5 text-xs rounded-lg bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 focus:border-teal-500 outline-none" />
+                </div>
+
+                <div id="dd-explorer-status" class="w-36"></div>
+                <div id="dd-explorer-sort" class="w-36"></div>
+
+                <button onclick="openAddFolderModal(state.currentPath)" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm shrink-0">
+                  <i data-lucide="folder-plus" class="w-3.5 h-3.5"></i>
+                  <span>+ Sync This Folder</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="px-4 py-1.5 bg-slate-50/60 dark:bg-zinc-950/40 border-b border-slate-100 dark:border-zinc-800/80 flex items-center justify-between text-2xs text-slate-500 dark:text-zinc-400">
+              <span id="explorer-count">0 items</span>
+              <span id="explorer-pair-hint" class="font-mono"></span>
+            </div>
+
+            <div class="flex-1 overflow-auto">
+              <table class="w-full text-left border-collapse">
+                <thead class="sticky top-0 bg-slate-50 dark:bg-zinc-950 border-b border-slate-200 dark:border-zinc-800 text-2xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-500 z-10">
+                  <tr>
+                    <th class="py-2 pl-4 pr-2">Name</th>
+                    <th class="py-2 px-2">Sync / Ignore Status</th>
+                    <th class="py-2 px-2 text-right">Size</th>
+                    <th class="py-2 px-2 hidden sm:table-cell">Modified</th>
+                    <th class="py-2 pl-2 pr-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="explorer-table-body" class="divide-y divide-slate-100 dark:divide-zinc-800/70 text-xs"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+
+      lucide.createIcons({ nodes: [main] });
+
+      createCustomDropdown('dd-explorer-status', {
+        value: state.explorerStatusFilter,
+        align: 'right',
+        menuWidth: 'w-48',
+        options: [
+          { value: 'all', label: 'All Items', icon: 'layers' },
+          { value: 'Synced', label: 'Synced', dot: 'bg-emerald-500' },
+          { value: 'Ignored', label: 'Ignored', dot: 'bg-slate-400' },
+          { value: 'Modified', label: 'Modified', dot: 'bg-amber-500' },
+          { value: 'Conflict', label: 'Conflict', dot: 'bg-rose-500' }
+        ],
+        onChange: (val) => { state.explorerStatusFilter = val; updateExplorerTable(); }
+      });
+
+      createCustomDropdown('dd-explorer-sort', {
+        value: state.explorerSortBy,
+        align: 'right',
+        menuWidth: 'w-48',
+        options: [
+          { value: 'name', label: 'Name (A–Z)', icon: 'arrow-down-a-z' },
+          { value: 'size', label: 'Size', icon: 'hard-drive' },
+          { value: 'status', label: 'Sync Status', icon: 'check-circle-2' },
+          { value: 'modified', label: 'Date Modified', icon: 'clock' }
+        ],
+        onChange: (val) => { state.explorerSortBy = val; updateExplorerTable(); }
+      });
+
+      updateExplorerTree();
+      updateExplorerBreadcrumbs();
+      updateExplorerTable();
+    }
+
+    function toggleTreeNode(path, e) {
+      if (e) e.stopPropagation();
+      const parent = path.substring(0, path.lastIndexOf('\\'));
+      const item = (virtualFS[parent] || []).find(i => i.path === path);
+      if (item && item.protected) {
+        showToast('UnauthorizedAccessException', `Access to "${path}" is denied (Protected OS Folder). Handled safely.`, 'error');
+        addLog('Warning', `UnauthorizedAccessException safely caught on ${path}`);
+        return;
+      }
+      if (state.expandedNodes.has(path)) {
+        state.expandedNodes.delete(path);
+        updateExplorerTree();
+        return;
+      }
+      if (!state.loadedNodes.has(path)) {
+        state.loadingNodes.add(path);
+        updateExplorerTree();
+        setTimeout(() => {
+          state.loadingNodes.delete(path);
+          state.loadedNodes.add(path);
+          state.expandedNodes.add(path);
+          updateExplorerTree();
+        }, 200);
+      } else {
+        state.expandedNodes.add(path);
+        updateExplorerTree();
+      }
+    }
+
+    function navigateToPath(path) {
+      const parent = path.substring(0, path.lastIndexOf('\\'));
+      const item = (virtualFS[parent] || []).find(i => i.path === path);
+      if (item && item.protected) {
+        showToast('UnauthorizedAccessException', `Cannot open "${item.name}". Protected Windows OS folder.`, 'error');
+        addLog('Warning', `UnauthorizedAccessException safely caught on ${path}`);
+        return;
+      }
+      state.currentPath = path;
+      const segs = path.split('\\');
+      let acc = '';
+      segs.forEach((s, idx) => {
+        acc = idx === 0 ? s : `${acc}\\${s}`;
+        if (idx < segs.length - 1) {
+          state.loadedNodes.add(acc);
+          state.expandedNodes.add(acc);
+        }
+      });
+      if (state.activeView !== 'explorer') { setView('explorer'); return; }
+      updateExplorerTree();
+      updateExplorerBreadcrumbs();
+      updateExplorerTable();
+    }
+
+    function renderTreeBranch(parentPath, depth) {
+      const folders = (virtualFS[parentPath] || []).filter(i => i.type === 'folder');
+      return folders.map(f => {
+        const exp = state.expandedNodes.has(f.path);
+        const loading = state.loadingNodes.has(f.path);
+        const active = state.currentPath === f.path;
+        const hasKids = (virtualFS[f.path] || []).some(c => c.type === 'folder');
+        const isPairRoot = syncPairs.some(p => p.localPath === f.path);
+        const escaped = f.path.replace(/\\/g, '\\\\');
+        return `
+          <div>
+            <div onclick="navigateToPath('${escaped}')" style="padding-left:${depth * 14 + 8}px" class="flex items-center gap-1.5 py-1 pr-2 rounded-md text-xs cursor-pointer transition-colors ${active ? 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 font-medium' : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-200/60 dark:hover:bg-zinc-800/60'}">
+              <button onclick="toggleTreeNode('${escaped}', event)" class="w-4 h-4 flex items-center justify-center rounded hover:bg-slate-300/60 dark:hover:bg-zinc-700/60 shrink-0 ${!hasKids && !f.protected ? 'invisible' : ''}">
+                ${loading ? `<i data-lucide="loader-2" class="w-3 h-3 animate-spin text-teal-500"></i>` : `<i data-lucide="${exp ? 'chevron-down' : 'chevron-right'}" class="w-3 h-3 text-slate-400"></i>`}
+              </button>
+              <i data-lucide="${f.protected ? 'folder-lock' : 'folder'}" class="w-3.5 h-3.5 shrink-0 ${f.protected ? 'text-rose-500' : 'text-teal-600 dark:text-teal-400'}"></i>
+              <span class="truncate flex-1">${f.name}</span>
+              ${isPairRoot ? `<span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0" title="Synced Folder"></span>` : ''}
+            </div>
+            ${exp ? renderTreeBranch(f.path, depth + 1) : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    function updateExplorerTree() {
+      const el = document.getElementById('explorer-drive-tree');
+      if (!el) return;
+      el.innerHTML = drives.map(d => {
+        const exp = state.expandedNodes.has(d.id);
+        const loading = state.loadingNodes.has(d.id);
+        const active = state.currentPath === d.id;
+        const usedPct = Math.round(((d.totalGb - d.freeGb) / d.totalGb) * 100);
+        const barCls = usedPct > 85 ? 'bg-rose-500' : usedPct > 70 ? 'bg-amber-500' : 'bg-teal-500';
+        return `
+          <div>
+            <div onclick="navigateToPath('${d.id}')" class="flex items-start gap-1.5 p-1.5 rounded-lg cursor-pointer transition-colors ${active ? 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300' : 'hover:bg-slate-200/60 dark:hover:bg-zinc-800/60'}">
+              <button onclick="toggleTreeNode('${d.id}', event)" class="w-4 h-4 mt-0.5 flex items-center justify-center rounded hover:bg-slate-300/60 dark:hover:bg-zinc-700/60 shrink-0">
+                ${loading ? `<i data-lucide="loader-2" class="w-3 h-3 animate-spin text-teal-500"></i>` : `<i data-lucide="${exp ? 'chevron-down' : 'chevron-right'}" class="w-3 h-3 text-slate-400"></i>`}
+              </button>
+              <i data-lucide="${d.icon}" class="w-4 h-4 mt-0.5 shrink-0 text-slate-500 dark:text-zinc-400"></i>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-xs font-medium truncate">${d.label}</span>
+                  <span class="text-2xs font-mono text-slate-400">${d.fs}</span>
+                </div>
+                <div class="w-full h-1 rounded-full bg-slate-200 dark:bg-zinc-800 mt-1 overflow-hidden">
+                  <div class="h-full ${barCls} rounded-full" style="width:${usedPct}%"></div>
+                </div>
+                <div class="text-2xs font-mono text-slate-400 dark:text-zinc-500 mt-0.5">${d.freeGb} GB free / ${d.totalGb} GB</div>
+              </div>
+            </div>
+            ${exp ? `<div class="mt-0.5">${renderTreeBranch(d.id, 1)}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+      lucide.createIcons({ nodes: [el] });
+    }
+
+    function updateExplorerBreadcrumbs() {
+      const el = document.getElementById('explorer-breadcrumbs');
+      if (!el) return;
+      const segs = state.currentPath.split('\\');
+      const canUp = segs.length > 1;
+      const parentPath = canUp ? segs.slice(0, -1).join('\\') : state.currentPath;
+      el.innerHTML = `
+        <button ${!canUp ? 'disabled' : ''} onclick="navigateToPath('${parentPath.replace(/\\/g, '\\\\')}')" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-30" title="Up one level">
+          <i data-lucide="arrow-up" class="w-4 h-4"></i>
+        </button>
+        <div class="flex items-center gap-0.5 overflow-x-auto">
+          ${segs.map((s, idx) => {
+            const p = segs.slice(0, idx + 1).join('\\');
+            const isLast = idx === segs.length - 1;
+            return `${idx > 0 ? `<i data-lucide="chevron-right" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>` : ''}
+              <button onclick="navigateToPath('${p.replace(/\\/g, '\\\\')}')" class="px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-xs ${isLast ? 'font-semibold text-slate-900 dark:text-zinc-100' : 'text-slate-500 dark:text-zinc-400'} truncate">${s}</button>`;
+          }).join('')}
+        </div>
+      `;
+      lucide.createIcons({ nodes: [el] });
+    }
+
+    function updateExplorerTable() {
+      const tbody = document.getElementById('explorer-table-body');
+      const countEl = document.getElementById('explorer-count');
+      const hintEl = document.getElementById('explorer-pair-hint');
+      if (!tbody) return;
+
+      const activePair = getPairForPath(state.currentPath);
+      const rawItems = virtualFS[state.currentPath] || [];
+
+      const enriched = rawItems.map(item => {
+        const matched = activePair ? matchPathAgainstPair(activePair, item.path) : null;
+        const status = item.protected ? 'Access Denied' : matched ? 'Ignored' : item.fileStatus ? item.fileStatus : activePair ? activePair.status : 'Local Only';
+        return { ...item, matched, status };
+      });
+
+      const filtered = enriched.filter(i => {
+        if (state.explorerSearch && !i.name.toLowerCase().includes(state.explorerSearch)) return false;
+        if (state.explorerStatusFilter !== 'all' && i.status !== state.explorerStatusFilter) return false;
+        return true;
+      });
+
+      filtered.sort((a, b) => {
+        if (state.explorerSortBy === 'size') return (b.sizeBytes || 0) - (a.sizeBytes || 0);
+        if (state.explorerSortBy === 'status') return a.status.localeCompare(b.status);
+        if (state.explorerSortBy === 'modified') return b.modified.localeCompare(a.modified);
+        if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+
+      if (countEl) countEl.textContent = `${filtered.length} of ${rawItems.length} items`;
+      if (hintEl) hintEl.textContent = activePair ? `Paired: ${activePair.remotePath}${checkPairHashChanged(activePair) ? ' • --resync needed' : ''}` : 'Not synced yet';
+
+      tbody.innerHTML = filtered.length === 0 ? `
+        <tr><td colspan="5" class="py-10 text-center text-slate-400 dark:text-zinc-500 text-xs">No matching files or folders.</td></tr>
+      ` : filtered.map(item => {
+        const escaped = item.path.replace(/\\/g, '\\\\');
+        const isIgnored = item.status === 'Ignored';
+        const iconName = item.protected ? 'folder-lock' : item.type === 'folder' ? 'folder' : item.ext === 'ignore' ? 'file-sliders' : 'file-text';
+        const iconColor = item.protected ? 'text-rose-500' : item.type === 'folder' ? (isIgnored ? 'text-slate-400 dark:text-zinc-600' : 'text-teal-600 dark:text-teal-400') : item.ext === 'ignore' ? 'text-emerald-500' : 'text-slate-400 dark:text-zinc-400';
+
+        return `
+          <tr ondblclick="${item.type === 'folder' ? `navigateToPath('${escaped}')` : ''}" class="group hover:bg-slate-50 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer ${isIgnored ? 'opacity-65' : ''}">
+            <td class="py-2 pl-4 pr-2">
+              <div class="flex items-center gap-2">
+                <i data-lucide="${iconName}" class="w-4 h-4 shrink-0 ${iconColor}"></i>
+                <span class="font-medium ${isIgnored ? 'line-through decoration-slate-400' : ''}">${item.name}</span>
+              </div>
+            </td>
+            <td class="py-2 px-2">${renderBadge(item.status, item.matched ? item.matched.source : '')}</td>
+            <td class="py-2 px-2 text-right font-mono text-2xs text-slate-500 dark:text-zinc-400 tabular-nums">${item.size}</td>
+            <td class="py-2 px-2 hidden sm:table-cell font-mono text-2xs text-slate-500 dark:text-zinc-400 tabular-nums">${item.modified}</td>
+            <td class="py-2 pl-2 pr-4 text-right">
+              <div class="inline-flex items-center gap-1">
+                ${!item.protected ? `
+                  <button onclick="quickToggleIgnoreFromExplorer('${escaped}')" class="p-1.5 rounded-md hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-500 dark:text-zinc-400" title="${isIgnored ? 'Toggle ignore' : 'Ignore this item'}">
+                    <i data-lucide="${isIgnored ? 'eye-off' : 'eye'}" class="w-3.5 h-3.5"></i>
+                  </button>` : ''}
+                ${item.type === 'folder' ? `
+                  <button onclick="navigateToPath('${escaped}')" class="p-1.5 rounded-md hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-500 dark:text-zinc-400" title="Open folder">
+                    <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
+                  </button>` : ''}
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+      lucide.createIcons({ nodes: [tbody] });
+    }
+
+    function quickToggleIgnoreFromExplorer(itemPath) {
+      const pair = getPairForPath(itemPath);
+      if (!pair) { showToast('Folder Not Synced', 'Add this folder as a Sync Pair first.', 'info'); return; }
+      const parent = itemPath.substring(0, itemPath.lastIndexOf('\\'));
+      const item = (virtualFS[parent] || []).find(i => i.path === itemPath);
+      if (!item) return;
+
+      const matched = matchPathAgainstPair(pair, item.path);
+      if (matched) {
+        if (matched.source === 'Manual') {
+          pair.customRulesText = pair.customRulesText.split('\n').filter(l => l.trim() && convertGitignoreToRclone(l) !== matched.rclone && l.trim() !== matched.rclone).join('\n');
+          showToast('Removed Manual Ignore', `Unignored "${item.name}".`, 'info');
+        } else {
+          showToast(`Ignored via ${matched.source}`, `"${item.name}" is ignored by ${matched.source} (${matched.raw}).`, 'info');
+          return;
+        }
+      } else {
+        const pattern = item.type === 'folder' ? `${item.name}/` : item.name;
+        pair.customRulesText = (pair.customRulesText ? pair.customRulesText.trim() + '\n' : '') + pattern;
+        showToast('Added to Ignore Rules', `Ignored "${item.name}". Filter MD5 changed — --resync needed.`, 'warning');
+      }
+      markPairFilterDirty(pair);
+      addLog('Info', `Toggled ignore for ${item.name} in [${pair.name}]. MD5 updated.`);
+      renderChrome();
+      updateExplorerTable();
+    }
+
+    // =========================================================================
+    // 7. VIEW 2: DESTINATIONS (MULTI-REMOTE: GDRIVE, NAS SMB/SFTP, S3/R2, LOCAL)
+    // =========================================================================
+    function mountDestinationsShell() {
+      const main = document.getElementById('main-workspace');
+      main.innerHTML = `
+        <div class="p-6 overflow-y-auto flex-1 space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 class="text-lg font-semibold tracking-tight">Destinations</h1>
+              <p class="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">Manage Google Drive, NAS (SMB/SFTP), S3/R2, or External Drives stored in DPAPI-encrypted <span class="font-mono">rclone.conf</span>.</p>
+            </div>
+            <button onclick="openDestModal()" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm">
+              <i data-lucide="plus" class="w-3.5 h-3.5"></i> Add Destination
+            </button>
+          </div>
+          <div id="destinations-grid" class="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+        </div>
+      `;
+      lucide.createIcons({ nodes: [main] });
+      updateDestinationsGrid();
+    }
+
+    function updateDestinationsGrid() {
+      const grid = document.getElementById('destinations-grid');
+      if (!grid) return;
+      grid.innerHTML = destinations.map(d => {
+        const pct = Math.min(100, Math.round((d.usedGb / d.totalGb) * 100));
+        const pairCount = syncPairs.filter(p => p.remoteId === d.id).length;
+        return `
+          <div class="p-4 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60 shadow-sm flex flex-col justify-between gap-4">
+            <div class="space-y-3">
+              <div class="flex items-start justify-between gap-2">
+                <div class="flex items-start gap-2.5 min-w-0">
+                  <div class="w-9 h-9 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 border border-teal-200/70 dark:border-teal-800/60 flex items-center justify-center shrink-0">
+                    <i data-lucide="${getProviderIcon(d.providerType)}" class="w-4 h-4"></i>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <h3 class="text-sm font-semibold truncate">${d.displayName}</h3>
+                      ${d.isEncrypted ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200/70 dark:border-emerald-800/60 text-2xs font-mono" title="Zero-Knowledge rclone crypt"><i data-lucide="shield-check" class="w-3 h-3"></i>crypt</span>` : ''}
+                    </div>
+                    <div class="text-2xs text-slate-500 dark:text-zinc-400 mt-0.5">${d.providerLabel}</div>
+                    <div class="text-2xs font-mono text-slate-400 dark:text-zinc-500 truncate mt-0.5">${d.hostDisplay}</div>
+                  </div>
+                </div>
+                ${renderBadge(d.status)}
+              </div>
+
+              <div>
+                <div class="flex items-center justify-between text-2xs font-mono text-slate-500 dark:text-zinc-400 mb-1">
+                  <span>${d.usedGb} GB used</span>
+                  <span>${d.totalGb} GB total (${pct}%)</span>
+                </div>
+                <div class="w-full h-1.5 rounded-full bg-slate-200 dark:bg-zinc-800 overflow-hidden">
+                  <div class="h-full bg-teal-500 rounded-full" style="width:${pct}%"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-zinc-800 text-2xs">
+              <span class="text-slate-500 dark:text-zinc-400">${pairCount} active sync pair${pairCount === 1 ? '' : 's'}</span>
+              <div class="flex items-center gap-2">
+                <button onclick="testDestination('${d.id}')" class="h-7 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1">
+                  <i data-lucide="activity" class="w-3 h-3 text-teal-600 dark:text-teal-400"></i> Test
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+      lucide.createIcons({ nodes: [grid] });
+    }
+
+    function testDestination(id) {
+      const d = getDestById(id);
+      if (!d) return;
+      addLog('Info', `POST /operations/about {"fs":"${d.rcloneName}:"} → 200 OK (${d.totalGb - d.usedGb} GB free)`);
+      showToast('Connection Verified', `${d.displayName} responded cleanly via rclone rcd.`, 'success');
+    }
+
+    function openDestModal() {
+      state.destProviderTab = 'drive';
+      state.destCryptEnabled = false;
+      state.destOAuthAuthorized = false;
+      document.getElementById('dest-modal-overlay').classList.remove('hidden');
+      renderDestModalContent();
+    }
+
+    function closeDestModal() { document.getElementById('dest-modal-overlay').classList.add('hidden'); }
+
+    function setDestTab(tab) {
+      state.destProviderTab = tab;
+      state.destOAuthAuthorized = false;
+      renderDestModalContent();
+    }
+
+    function toggleDestCrypt() {
+      state.destCryptEnabled = !state.destCryptEnabled;
+      const btn = document.getElementById('dest-crypt-toggle');
+      const knob = document.getElementById('dest-crypt-knob');
+      btn.classList.toggle('bg-teal-600', state.destCryptEnabled);
+      btn.classList.toggle('bg-slate-300', !state.destCryptEnabled);
+      btn.classList.toggle('dark:bg-zinc-700', !state.destCryptEnabled);
+      knob.classList.toggle('translate-x-4', state.destCryptEnabled);
+      knob.classList.toggle('translate-x-1', !state.destCryptEnabled);
+    }
+
+    function simulateOAuthLogin() {
+      state.destOAuthAuthorized = true;
+      addLog('Info', 'rclone authorize "drive" → OAuth2 token captured on 127.0.0.1:53682');
+      showToast('Google Account Authorized', 'OAuth2 token received from browser.', 'success');
+      renderDestModalContent();
+    }
+
+    function renderDestModalContent() {
+      const tabs = [
+        { id: 'drive', label: 'Google Drive', icon: 'cloud' },
+        { id: 'smb', label: 'NAS (SMB/SFTP)', icon: 'hard-drive' },
+        { id: 's3', label: 'S3 / R2', icon: 'database' },
+        { id: 'local', label: 'USB / Local', icon: 'usb' }
+      ];
+      const tabsEl = document.getElementById('dest-provider-tabs');
+      tabsEl.innerHTML = tabs.map(t => `
+        <button type="button" onclick="setDestTab('${t.id}')" class="p-2 rounded-lg border text-xs font-medium flex flex-col items-center gap-1 transition-colors ${state.destProviderTab === t.id ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-500 text-teal-700 dark:text-teal-300' : 'border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800/60'}">
+          <i data-lucide="${t.icon}" class="w-4 h-4"></i>
+          <span>${t.label}</span>
+        </button>
+      `).join('');
+
+      const formEl = document.getElementById('dest-provider-form');
+      if (state.destProviderTab === 'drive') {
+        formEl.innerHTML = `
+          <div>
+            <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Display Name</label>
+            <input id="dest-name-input" type="text" value="Google Drive Kerja" class="w-full h-8 px-2.5 rounded-lg text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+          </div>
+          <div class="p-3.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 flex items-center justify-between gap-3">
+            <div>
+              <div class="font-medium">${state.destOAuthAuthorized ? 'Authorized as kevin.work@gmail.com' : 'Browser OAuth2 Authentication'}</div>
+              <div class="text-2xs text-slate-500 dark:text-zinc-400 mt-0.5">Spawns <span class="font-mono">rclone authorize "drive"</span> safely in default browser.</div>
+            </div>
+            <button type="button" onclick="simulateOAuthLogin()" class="h-8 px-3 rounded-lg text-xs font-medium ${state.destOAuthAuthorized ? 'bg-emerald-600 text-white' : 'bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800'} shrink-0">
+              ${state.destOAuthAuthorized ? '✓ Authorized' : 'Sign in with Google'}
+            </button>
+          </div>
+        `;
+      } else if (state.destProviderTab === 'smb') {
+        formEl.innerHTML = `
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block font-medium mb-1">Display Name</label>
+              <input id="dest-name-input" type="text" value="TrueNAS Office" class="w-full h-8 px-2.5 rounded-lg text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+            </div>
+            <div>
+              <label class="block font-medium mb-1">Host / IP Address</label>
+              <input id="dest-host-input" type="text" value="192.168.1.80" class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+            </div>
+            <div>
+              <label class="block font-medium mb-1">Username</label>
+              <input id="dest-user-input" type="text" value="sievra_backup" class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+            </div>
+            <div>
+              <label class="block font-medium mb-1">Password</label>
+              <input type="password" value="••••••••" class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+            </div>
+          </div>
+        `;
+      } else if (state.destProviderTab === 's3') {
+        formEl.innerHTML = `
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block font-medium mb-1">Display Name</label>
+              <input id="dest-name-input" type="text" value="MinIO Homelab" class="w-full h-8 px-2.5 rounded-lg text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+            </div>
+            <div>
+              <label class="block font-medium mb-1">Endpoint URL</label>
+              <input id="dest-host-input" type="text" value="https://s3.homelab.local" class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+            </div>
+            <div>
+              <label class="block font-medium mb-1">Access Key ID</label>
+              <input type="text" value="AKIAIOSFODNN7EXAMPLE" class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+            </div>
+            <div>
+              <label class="block font-medium mb-1">Secret Access Key</label>
+              <input type="password" value="••••••••••••" class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+            </div>
+          </div>
+        `;
+      } else {
+        formEl.innerHTML = `
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block font-medium mb-1">Display Name</label>
+              <input id="dest-name-input" type="text" value="External USB SSD" class="w-full h-8 px-2.5 rounded-lg text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+            </div>
+            <div>
+              <label class="block font-medium mb-1">Drive / Folder Path</label>
+              <input id="dest-host-input" type="text" value="E:\\SievraBackups" class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+            </div>
+          </div>
+        `;
+      }
+      lucide.createIcons({ nodes: [tabsEl, formEl] });
+    }
+
+    function confirmAddDestination() {
+      const nameEl = document.getElementById('dest-name-input');
+      const hostEl = document.getElementById('dest-host-input');
+      const displayName = (nameEl ? nameEl.value.trim() : '') || 'New Destination';
+      const rcloneName = displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const labels = { drive: 'Google Drive (OAuth2)', smb: 'NAS SMB', s3: 'S3 / R2', local: 'Local / USB' };
+
+      destinations.push({
+        id: 'rem-' + Date.now(),
+        displayName,
+        rcloneName,
+        providerType: state.destProviderTab,
+        providerLabel: labels[state.destProviderTab],
+        hostDisplay: hostEl ? hostEl.value.trim() : 'kevin.work@gmail.com',
+        usedGb: 0.4,
+        totalGb: 1000,
+        isEncrypted: state.destCryptEnabled,
+        status: 'Connected',
+        folders: ['Backups', 'Projects']
+      });
+      closeDestModal();
+      addLog('Info', `POST /config/create {"name":"${rcloneName}","type":"${state.destProviderTab}"} ${state.destCryptEnabled ? '+ crypt wrapper' : ''}`);
+      showToast('Destination Connected', `${displayName} added to Sievra.`, 'success');
+      renderChrome();
+      if (state.activeView === 'destinations') updateDestinationsGrid();
+    }
+
+    // =========================================================================
+    // 8. VIEW 3: SYNC PAIRS
+    // =========================================================================
+    function mountSyncPairsShell() {
+      const main = document.getElementById('main-workspace');
+      main.innerHTML = `
+        <div class="p-6 overflow-y-auto flex-1 space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 class="text-lg font-semibold tracking-tight">Sync Pairs</h1>
+              <p class="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">Configured local ↔ remote sync pairs with automatic ignore file detection.</p>
+            </div>
+            <button onclick="openAddFolderModal('')" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm">
+              <i data-lucide="plus" class="w-3.5 h-3.5"></i> Add Sync Folder
+            </button>
+          </div>
+          <div id="sync-pairs-grid" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>
+        </div>
+      `;
+      lucide.createIcons({ nodes: [main] });
+      updateSyncPairsGrid();
+    }
+
+    function updateSyncPairsGrid() {
+      const grid = document.getElementById('sync-pairs-grid');
+      if (!grid) return;
+      const dirLabels = { bisync: '2-Way Bisync', upload: '1-Way Upload', download: '1-Way Download' };
+      grid.innerHTML = syncPairs.map(pair => {
+        const activeSources = pair.autoWatchIgnoreFiles ? pair.detectedIgnoreFiles.filter(f => f.enabled).map(f => f.fileName) : [];
+        const totalRules = getActiveRuleEntries(pair).length;
+        const needsResync = checkPairHashChanged(pair);
+        return `
+          <div class="p-4 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60 shadow-sm flex flex-col justify-between gap-4">
+            <div class="space-y-2.5">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <h3 class="text-sm font-semibold">${pair.name}</h3>
+                    <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-2xs font-mono text-slate-500 dark:text-zinc-400">${dirLabels[pair.direction] || '2-Way Bisync'}</span>
+                  </div>
+                  <div class="text-2xs font-mono text-slate-500 dark:text-zinc-400 mt-1 break-all">
+                    ${pair.localPath} <span class="text-teal-500 font-bold">↔</span> ${pair.remotePath}
+                  </div>
+                </div>
+                ${renderBadge(pair.status)}
+              </div>
+
+              ${needsResync ? `
+                <div class="px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-2xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2">
+                  <span>Filter MD5 changed — <span class="font-mono">--resync</span> required</span>
+                  <button onclick="triggerSyncPair('${pair.id}', true)" class="font-semibold underline">Run --resync</button>
+                </div>` : ''}
+
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-2xs font-medium bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-400 border border-teal-200/80 dark:border-teal-800/60">
+                  <i data-lucide="sparkles" class="w-3 h-3"></i>
+                  <span>${activeSources.length ? `Auto-synced: ${activeSources.join(', ')} (${totalRules} rules)` : `${totalRules} active rules`}</span>
+                </span>
+                <span class="text-2xs text-slate-400 dark:text-zinc-500">Last sync: ${pair.lastSync}</span>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-zinc-800">
+              <div class="flex items-center gap-2">
+                <button onclick="triggerSyncPair('${pair.id}', ${needsResync})" ${pair.paused ? 'disabled' : ''} class="h-7 px-3 rounded-lg text-xs font-medium ${needsResync ? 'bg-amber-600 hover:bg-amber-700' : 'bg-teal-600 hover:bg-teal-700'} text-white disabled:opacity-40">
+                  ${needsResync ? 'Run --resync' : 'Sync Now'}
+                </button>
+                <button onclick="togglePausePair('${pair.id}')" class="h-7 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800">
+                  ${pair.paused ? 'Resume' : 'Pause'}
+                </button>
+              </div>
+              <button onclick="state.selectedPairId='${pair.id}'; setView('ignores');" class="text-2xs font-medium text-teal-600 dark:text-teal-400 hover:underline">Manage Ignore Rules →</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      lucide.createIcons({ nodes: [grid] });
+    }
+
+    function triggerSyncPair(pairId, forceResync = false) {
+      if (!state.daemonRunning) { showToast('Daemon Paused', 'Resume rclone rcd first.', 'warning'); return; }
+      const pair = getPairById(pairId);
+      if (!pair || pair.paused) return;
+      const useResync = forceResync || checkPairHashChanged(pair);
+      pair.status = 'Syncing';
+      addLog('Info', `POST /sync/bisync [${pair.name}] ${useResync ? '--resync' : '--resilient --recover'}`);
+      setStatusProgress(true, `${pair.name}...`, 25);
+      renderChrome();
+      if (state.activeView === 'pairs') updateSyncPairsGrid();
+      if (state.activeView === 'daemon') updateDaemonTransferBar(true, pair.name, 30, '18.4 MB/s');
+
+      setTimeout(() => {
+        setStatusProgress(true, `${pair.name}...`, 75);
+        if (state.activeView === 'daemon') updateDaemonTransferBar(true, pair.name, 75, '24.1 MB/s');
+      }, 350);
+
+      setTimeout(() => {
+        pair.status = 'Synced';
+        pair.lastSync = 'Just now';
+        if (useResync) pair.savedHash = computeMD5Like(buildFilterTextForPair(pair));
+        setStatusProgress(false);
+        if (state.activeView === 'daemon') updateDaemonTransferBar(false);
+        addLog('Info', `Completed [${pair.name}]: synced cleanly (${getActiveRuleEntries(pair).length} ignore rules applied)`);
+        showToast(useResync ? 'Resync Complete' : 'Sync Complete', `${pair.name} is up to date.`, 'success');
+        renderChrome();
+        if (state.activeView === 'pairs') updateSyncPairsGrid();
+        if (state.activeView === 'ignores') updateCompiledFiltersAndHash();
+        if (state.activeView === 'explorer') updateExplorerTable();
+      }, 900);
+    }
+
+    function syncAllPairs() { syncPairs.filter(p => !p.paused).forEach((p, i) => setTimeout(() => triggerSyncPair(p.id), i * 250)); }
+
+    function togglePausePair(pairId) {
+      const pair = getPairById(pairId);
+      if (!pair) return;
+      pair.paused = !pair.paused;
+      pair.status = pair.paused ? 'Paused' : (checkPairHashChanged(pair) ? 'Resync Required' : 'Synced');
+      addLog('Debounce/Watcher', `${pair.paused ? 'Paused' : 'Resumed'} sync pair [${pair.name}]`);
+      renderChrome();
+      updateSyncPairsGrid();
+    }
+
+    function setStatusProgress(show, label = '', pct = 0) {
+      const wrap = document.getElementById('sb-progress-wrap');
+      wrap.classList.toggle('hidden', !show);
+      wrap.classList.toggle('flex', show);
+      document.getElementById('sb-progress-label').textContent = label;
+      document.getElementById('sb-progress-bar').style.width = pct + '%';
+    }
+
+    // =========================================================================
+    // 9. VIEW 4: IGNORE RULES
+    // =========================================================================
+    function mountIgnoreRulesShell() {
+      const pair = getPairById(state.selectedPairId);
+      const main = document.getElementById('main-workspace');
+      main.innerHTML = `
+        <div class="p-6 overflow-y-auto flex-1 space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 class="text-lg font-semibold tracking-tight">Ignore Rules</h1>
+              <p class="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">Auto-imports <span class="font-mono">.gitignore</span> & similar files into <span class="font-mono">bisync-filters.txt</span>.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <div id="dd-ignore-pair" class="w-56"></div>
+              <div id="dd-ignore-conflict" class="w-48"></div>
+            </div>
+          </div>
+
+          <div id="ignore-md5-banner"></div>
+          <div id="ignore-autodetect-card"></div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div class="space-y-4">
+              <div class="p-4 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60 space-y-2.5">
+                <div class="text-xs font-semibold">Common Dev Presets</div>
+                <div id="ignore-dev-presets" class="flex flex-wrap gap-2"></div>
+              </div>
+
+              <div class="p-4 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60 space-y-2">
+                <label for="custom-rules-textarea" class="block text-xs font-semibold">Custom Ignore Rules (one per line)</label>
+                <textarea id="custom-rules-textarea" rows="3"
+                  oninput="onCustomRulesInput(this.value)"
+                  placeholder="secrets/&#10;*.bak&#10;!keep.env"
+                  class="w-full p-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500 resize-y">${pair.customRulesText}</textarea>
+              </div>
+
+              <div class="p-4 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60 space-y-2.5">
+                <div class="flex items-center gap-2 text-xs font-semibold">
+                  <i data-lucide="flask-conical" class="w-4 h-4 text-teal-500"></i>
+                  <span>Live Path Filter Tester</span>
+                </div>
+                <input id="path-tester-input" type="text" value="${state.pathTesterValue}"
+                  oninput="state.pathTesterValue = this.value; updatePathTesterResult();"
+                  placeholder="Type any relative or full path..."
+                  class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                <div class="flex flex-wrap gap-1.5">
+                  ${['src/UI/bin/Debug/app.dll', 'node_modules/lucide/index.js', 'keep.env', 'src/App.razor'].map(s => `
+                    <button type="button" onclick="document.getElementById('path-tester-input').value='${s}'; state.pathTesterValue='${s}'; updatePathTesterResult();" class="px-2 py-0.5 rounded font-mono text-2xs bg-slate-100 dark:bg-zinc-800 hover:bg-teal-100 dark:hover:bg-teal-950 text-slate-600 dark:text-zinc-300">${s}</button>
+                  `).join('')}
+                </div>
+                <div id="filter-test-result" class="pt-1 text-xs"></div>
+              </div>
+            </div>
+
+            <div id="compiled-filters-preview" class="p-4 rounded-xl border border-slate-200 dark:border-zinc-800 bg-zinc-950 text-zinc-100 flex flex-col min-h-[300px]"></div>
+          </div>
+        </div>
+      `;
+
+      lucide.createIcons({ nodes: [main] });
+
+      createCustomDropdown('dd-ignore-pair', {
+        value: pair.id,
+        align: 'right',
+        menuWidth: 'w-64',
+        options: syncPairs.map(p => ({
+          value: p.id,
+          label: p.name,
+          subtitle: p.localPath,
+          dot: checkPairHashChanged(p) ? 'bg-amber-500' : 'bg-emerald-500'
+        })),
+        onChange: (val) => {
+          state.selectedPairId = val;
+          const nextPair = getPairById(val);
+          document.getElementById('custom-rules-textarea').value = nextPair.customRulesText;
+          dropdownRegistry['dd-ignore-conflict'].value = nextPair.conflictPolicy;
+          renderDropdownInstance('dd-ignore-conflict');
+          updateIgnoreAutoDetectCard();
+          updateIgnoreDevPresets();
+          updateCompiledFiltersAndHash();
+        }
+      });
+
+      createCustomDropdown('dd-ignore-conflict', {
+        value: pair.conflictPolicy,
+        align: 'right',
+        menuWidth: 'w-56',
+        options: [
+          { value: 'none', label: 'Keep Both (none)', subtitle: 'Renames to .conflict1 / .conflict2', icon: 'copy' },
+          { value: 'newer', label: 'Newer Wins', subtitle: 'Latest modified timestamp wins', icon: 'clock' },
+          { value: 'larger', label: 'Larger Wins', subtitle: 'Larger file size takes priority', icon: 'maximize-2' },
+          { value: 'path1', label: 'Local Wins', subtitle: 'Always prefer local disk version', icon: 'hard-drive' }
+        ],
+        onChange: (val) => {
+          getPairById(state.selectedPairId).conflictPolicy = val;
+          showToast('Conflict Policy Updated', `Set --conflict-resolve ${val} for ${getPairById(state.selectedPairId).name}.`, 'info');
+        }
+      });
+
+      updateIgnoreAutoDetectCard();
+      updateIgnoreDevPresets();
+      updateCompiledFiltersAndHash();
+    }
+
+    function onCustomRulesInput(val) {
+      const pair = getPairById(state.selectedPairId);
+      pair.customRulesText = val;
+      markPairFilterDirty(pair);
+      renderChrome();
+      updateCompiledFiltersAndHash();
+    }
+
+    function toggleIgnoreTypeChip(type) {
+      const pair = getPairById(state.selectedPairId);
+      if (pair.enabledIgnoreTypes.has(type)) pair.enabledIgnoreTypes.delete(type);
+      else pair.enabledIgnoreTypes.add(type);
+      markPairFilterDirty(pair);
+      renderChrome();
+      updateIgnoreAutoDetectCard();
+      updateCompiledFiltersAndHash();
+    }
+
+    function toggleAutoWatchIgnore() {
+      const pair = getPairById(state.selectedPairId);
+      pair.autoWatchIgnoreFiles = !pair.autoWatchIgnoreFiles;
+      markPairFilterDirty(pair);
+      renderChrome();
+      updateIgnoreAutoDetectCard();
+      updateCompiledFiltersAndHash();
+    }
+
+    function toggleDetectedFileExpand(idx) {
+      const pair = getPairById(state.selectedPairId);
+      pair.detectedIgnoreFiles[idx].expanded = !pair.detectedIgnoreFiles[idx].expanded;
+      updateIgnoreAutoDetectCard();
+    }
+
+    function toggleDevPreset(presetId) {
+      const pair = getPairById(state.selectedPairId);
+      if (pair.enabledPresets.has(presetId)) pair.enabledPresets.delete(presetId);
+      else pair.enabledPresets.add(presetId);
+      markPairFilterDirty(pair);
+      renderChrome();
+      updateIgnoreDevPresets();
+      updateCompiledFiltersAndHash();
+    }
+
+    function updateIgnoreAutoDetectCard() {
+      const el = document.getElementById('ignore-autodetect-card');
+      if (!el) return;
+      const pair = getPairById(state.selectedPairId);
+      el.innerHTML = `
+        <div class="p-4 rounded-xl border border-teal-200 dark:border-teal-900/60 bg-teal-50/40 dark:bg-teal-950/20 space-y-3.5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="flex items-start gap-3">
+              <div class="w-8 h-8 rounded-lg bg-teal-100 dark:bg-teal-900/60 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0">
+                <i data-lucide="sparkles" class="w-4 h-4"></i>
+              </div>
+              <div>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <h2 class="text-sm font-semibold">Auto-Detect & Sync Ignore Files</h2>
+                  <span class="px-2 py-0.5 rounded-full text-2xs font-medium bg-teal-100 dark:bg-teal-900/60 text-teal-700 dark:text-teal-300">Auto-Active</span>
+                </div>
+                <p class="text-xs text-slate-600 dark:text-zinc-400 mt-0.5">Automatically parses project ignore files and converts syntax into <span class="font-mono">rclone</span> rules.</p>
+              </div>
+            </div>
+            <button onclick="toggleAutoWatchIgnore()" class="relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${pair.autoWatchIgnoreFiles ? 'bg-teal-600' : 'bg-slate-300 dark:bg-zinc-700'}">
+              <span class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${pair.autoWatchIgnoreFiles ? 'translate-x-6' : 'translate-x-1'}"></span>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap gap-1.5 ${!pair.autoWatchIgnoreFiles ? 'opacity-50 pointer-events-none' : ''}">
+            ${ignoreFileTypes.map(t => {
+              const on = pair.enabledIgnoreTypes.has(t);
+              return `<button type="button" onclick="toggleIgnoreTypeChip('${t}')" class="px-2 py-1 rounded-md font-mono text-2xs border transition-colors ${on ? 'bg-white dark:bg-zinc-900 border-teal-400 dark:border-teal-700 text-teal-700 dark:text-teal-400 font-medium' : 'bg-transparent border-slate-200 dark:border-zinc-800 text-slate-400'}">${on ? '✓ ' : ''}${t}</button>`;
+            }).join('')}
+          </div>
+
+          <div class="space-y-2 ${!pair.autoWatchIgnoreFiles ? 'opacity-50 pointer-events-none' : ''}">
+            ${pair.detectedIgnoreFiles.map((f, idx) => `
+              <div class="rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/90 overflow-hidden">
+                <div class="px-3 py-2 flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <i data-lucide="file-sliders" class="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0"></i>
+                    <span class="font-mono text-xs font-semibold">${f.fileName}</span>
+                    <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-2xs font-mono text-slate-600 dark:text-zinc-400">${f.rawRules.length} rules</span>
+                  </div>
+                  <button onclick="toggleDetectedFileExpand(${idx})" class="text-2xs font-medium text-teal-600 dark:text-teal-400 hover:underline inline-flex items-center gap-1">
+                    <span>${f.expanded ? 'Hide Conversion' : 'Syntax Conversion'}</span>
+                    <i data-lucide="${f.expanded ? 'chevron-up' : 'chevron-down'}" class="w-3.5 h-3.5"></i>
+                  </button>
+                </div>
+                ${f.expanded ? `
+                  <div class="px-3 py-2.5 border-t border-slate-100 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 font-mono text-2xs grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    ${f.rawRules.map(raw => `
+                      <div class="flex items-center gap-2">
+                        <span class="text-slate-500 dark:text-zinc-400">${raw}</span>
+                        <span class="text-slate-400">→</span>
+                        <span class="${raw.startsWith('!') ? 'text-sky-600 dark:text-sky-400' : 'text-teal-600 dark:text-teal-400'} font-medium">${convertGitignoreToRclone(raw)}</span>
+                      </div>`).join('')}
+                  </div>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+      lucide.createIcons({ nodes: [el] });
+    }
+
+    function updateIgnoreDevPresets() {
+      const el = document.getElementById('ignore-dev-presets');
+      if (!el) return;
+      const pair = getPairById(state.selectedPairId);
+      el.innerHTML = devPresets.map(p => {
+        const checked = pair.enabledPresets.has(p.id);
+        return `
+          <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-mono cursor-pointer transition-colors ${checked ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-400 dark:border-teal-700 text-teal-700 dark:text-teal-300' : 'bg-slate-50 dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400'}">
+            <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleDevPreset('${p.id}')" class="rounded border-slate-300 dark:border-zinc-700 text-teal-600" />
+            <span>${p.label}</span>
+          </label>
+        `;
+      }).join('');
+    }
+
+    function updateCompiledFiltersAndHash() {
+      const pair = getPairById(state.selectedPairId);
+      const filterText = buildFilterTextForPair(pair);
+      const currentHash = computeMD5Like(filterText);
+      const hashChanged = currentHash !== pair.savedHash;
+
+      const banner = document.getElementById('ignore-md5-banner');
+      if (banner) {
+        banner.innerHTML = hashChanged ? `
+          <div class="p-3.5 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div class="flex items-start gap-2.5 text-amber-800 dark:text-amber-300">
+              <i data-lucide="alert-triangle" class="w-4 h-4 shrink-0 mt-0.5"></i>
+              <div>
+                <div class="font-semibold">Filter MD5 changed — <span class="font-mono">--resync</span> required on next run</div>
+                <div class="text-2xs opacity-90 mt-0.5">Saved: <span class="font-mono">${pair.savedHash.slice(0, 12)}…</span> → Current: <span class="font-mono">${currentHash.slice(0, 12)}…</span></div>
+              </div>
+            </div>
+            <button onclick="triggerSyncPair('${pair.id}', true)" class="h-7 px-3 rounded-lg text-xs font-medium bg-amber-600 hover:bg-amber-700 text-white">Run --resync Now</button>
+          </div>` : '';
+        lucide.createIcons({ nodes: [banner] });
+      }
+
+      const preview = document.getElementById('compiled-filters-preview');
+      if (preview) {
+        preview.innerHTML = `
+          <div class="flex items-center justify-between pb-3 border-b border-zinc-800">
+            <div>
+              <div class="text-xs font-mono font-semibold text-zinc-200">bisync-filters.txt</div>
+              <div class="text-2xs font-mono text-zinc-400 mt-0.5">MD5: <span class="${hashChanged ? 'text-amber-400' : 'text-emerald-400'}">${currentHash}</span></div>
+            </div>
+            <span class="text-2xs font-mono text-zinc-400">${getActiveRuleEntries(pair).length} active rules</span>
+          </div>
+          <pre class="flex-1 pt-3 font-mono text-xs text-emerald-400 leading-relaxed overflow-auto select-text">${filterText}</pre>
+        `;
+      }
+      updatePathTesterResult();
+    }
+
+    function updatePathTesterResult() {
+      const el = document.getElementById('filter-test-result');
+      if (!el) return;
+      const pair = getPairById(state.selectedPairId);
+      const val = state.pathTesterValue.trim();
+      if (!val) { el.innerHTML = `<span class="text-slate-400">Enter a path to evaluate...</span>`; return; }
+      const match = matchPathAgainstPair(pair, val);
+      el.innerHTML = match
+        ? `<span class="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-medium"><i data-lucide="eye-off" class="w-3.5 h-3.5"></i> IGNORED (matched <span class="font-mono">${match.rclone}</span> from <span class="font-mono">${match.source}</span>)</span>`
+        : `<span class="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium"><i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> WILL SYNC</span>`;
+      lucide.createIcons({ nodes: [el] });
+    }
+
+    // =========================================================================
+    // 10. VIEW 5: DAEMON & LOGS
+    // =========================================================================
+    function mountDaemonShell() {
+      const main = document.getElementById('main-workspace');
+      main.innerHTML = `
+        <div class="p-6 overflow-y-auto flex-1 flex flex-col gap-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 class="text-lg font-semibold tracking-tight">Daemon & Logs</h1>
+              <p class="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">Live monitor for <span class="font-mono">rclone rcd</span>, <span class="font-mono">FileSystemWatcher</span>, and <span class="font-mono">Channel&lt;SyncRequest&gt;</span>.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="btn-sim-save" onclick="simulateFileSave()" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white">
+                <i data-lucide="timer" class="w-3.5 h-3.5"></i>
+                <span id="btn-sim-save-text">Simulate File Save (Test 5s Debounce)</span>
+              </button>
+              <button onclick="simulateGitignoreEdit()" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white">
+                <i data-lucide="file-sliders" class="w-3.5 h-3.5"></i>
+                <span>Simulate .gitignore Edit</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="daemon-status-cards" class="grid grid-cols-1 sm:grid-cols-3 gap-3"></div>
+          <div id="daemon-transfer-bar" class="hidden p-3 rounded-xl border border-teal-200 dark:border-teal-800/60 bg-teal-50/50 dark:bg-teal-950/30"></div>
+
+          <div class="flex-1 min-h-[260px] rounded-xl border border-slate-200 dark:border-zinc-800 bg-zinc-950 text-zinc-200 flex flex-col overflow-hidden">
+            <div class="px-3 py-2 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-2 bg-zinc-900/70">
+              <div class="flex items-center gap-2 flex-1 min-w-[200px]">
+                <div class="relative w-52">
+                  <i data-lucide="search" class="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+                  <input id="logs-search-input" type="text" value="${state.logSearch}"
+                    oninput="state.logSearch = this.value.trim().toLowerCase(); updateLogsList();"
+                    placeholder="Search logs..."
+                    class="w-full h-8 pl-8 pr-2.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100 focus:border-teal-500 outline-none" />
+                </div>
+                <div id="dd-log-level" class="w-44"></div>
+              </div>
+              <button onclick="logs=[]; updateLogsList();" class="text-2xs text-zinc-400 hover:text-zinc-200 px-2 py-1 rounded hover:bg-zinc-800">Clear Logs</button>
+            </div>
+            <div id="logs-container" class="p-3 font-mono text-xs space-y-1.5 overflow-y-auto flex-1 select-text"></div>
+          </div>
+        </div>
+      `;
+
+      lucide.createIcons({ nodes: [main] });
+
+      createCustomDropdown('dd-log-level', {
+        value: state.logLevelFilter,
+        menuWidth: 'w-48',
+        options: [
+          { value: 'All', label: 'All Levels', icon: 'list-filter' },
+          { value: 'Info', label: 'Info', dot: 'bg-sky-400' },
+          { value: 'Debounce/Watcher', label: 'Debounce/Watcher', dot: 'bg-emerald-400' },
+          { value: 'Warning', label: 'Warning', dot: 'bg-amber-400' },
+          { value: 'Error', label: 'Error', dot: 'bg-rose-400' }
+        ],
+        onChange: (val) => { state.logLevelFilter = val; updateLogsList(); }
+      });
+
+      updateDaemonStatusCards();
+      updateLogsList();
+    }
+
+    function updateDaemonStatusCards() {
+      const el = document.getElementById('daemon-status-cards');
+      if (!el) return;
+      el.innerHTML = `
+        <div class="p-3.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60 flex items-center justify-between">
+          <div>
+            <div class="text-2xs text-slate-500 dark:text-zinc-400">rclone rcd Endpoint</div>
+            <div class="text-sm font-mono font-semibold mt-1 ${state.daemonRunning ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}">127.0.0.1:5572 (${state.daemonRunning ? 'Running' : 'Paused'})</div>
+          </div>
+          <button onclick="toggleDaemon()" class="h-7 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800">${state.daemonRunning ? 'Stop' : 'Start'}</button>
+        </div>
+        <div class="p-3.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60">
+          <div class="text-2xs text-slate-500 dark:text-zinc-400">FileSystemWatcher Debounce</div>
+          <div class="text-sm font-mono font-semibold mt-1 ${state.debounceCountdown > 0 ? 'text-amber-600 dark:text-amber-400' : ''}">
+            ${state.debounceCountdown > 0 ? `Countdown: ${state.debounceCountdown}s` : 'Idle (5s window)'}
+          </div>
+        </div>
+        <div class="p-3.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60">
+          <div class="text-2xs text-slate-500 dark:text-zinc-400">Channel&lt;SyncRequest&gt; Queue</div>
+          <div class="text-sm font-mono font-semibold mt-1">${state.channelQueueCount} pending</div>
+        </div>
+      `;
+      const btnText = document.getElementById('btn-sim-save-text');
+      if (btnText) btnText.textContent = state.debounceCountdown > 0 ? `Reset 5s Debounce (${state.debounceCountdown}s)` : 'Simulate File Save (Test 5s Debounce)';
+    }
+
+    function updateDaemonTransferBar(show, name = '', pct = 0, speed = '') {
+      const el = document.getElementById('daemon-transfer-bar');
+      if (!el) return;
+      el.classList.toggle('hidden', !show);
+      if (show) {
+        el.innerHTML = `
+          <div class="flex items-center justify-between text-xs mb-1.5">
+            <span class="font-medium text-teal-700 dark:text-teal-300">Active Transfer: ${name}</span>
+            <span class="font-mono text-2xs text-teal-600 dark:text-teal-400">${pct}% • ${speed}</span>
+          </div>
+          <div class="w-full h-1.5 rounded-full bg-teal-200 dark:bg-teal-950 overflow-hidden">
+            <div class="h-full bg-teal-600 dark:bg-teal-500 transition-all duration-200" style="width:${pct}%"></div>
+          </div>
+        `;
+      }
+    }
+
+    function updateLogsList() {
+      const el = document.getElementById('logs-container');
+      if (!el) return;
+      const colors = { Info: 'text-sky-400', 'Debounce/Watcher': 'text-emerald-400', Warning: 'text-amber-400', Error: 'text-rose-400' };
+      const filtered = logs.filter(l => {
+        if (state.logLevelFilter !== 'All' && l.level !== state.logLevelFilter) return false;
+        if (state.logSearch && !l.msg.toLowerCase().includes(state.logSearch) && !l.level.toLowerCase().includes(state.logSearch)) return false;
+        return true;
+      });
+      el.innerHTML = filtered.length === 0
+        ? `<div class="text-zinc-500 text-center py-8">No log entries match your filter.</div>`
+        : filtered.map(l => `
+          <div class="flex gap-2.5 leading-relaxed">
+            <span class="text-zinc-500 shrink-0">${l.time}</span>
+            <span class="font-semibold w-36 shrink-0 ${colors[l.level] || 'text-zinc-300'}">[${l.level}]</span>
+            <span class="text-zinc-200 break-all">${l.msg}</span>
+          </div>
+        `).join('');
+    }
+
+    function simulateFileSave() {
+      if (state.debounceTimer) clearInterval(state.debounceTimer);
+      state.debounceCountdown = 5;
+      state.channelQueueCount = 1;
+      addLog('Debounce/Watcher', 'FileSystemWatcher detected save on App.razor — 5s debounce timer started/reset.');
+      if (state.activeView === 'daemon') updateDaemonStatusCards();
+
+      state.debounceTimer = setInterval(() => {
+        state.debounceCountdown -= 1;
+        if (state.debounceCountdown <= 0) {
+          clearInterval(state.debounceTimer);
+          state.debounceTimer = null;
+          state.channelQueueCount = 0;
+          addLog('Debounce/Watcher', 'Debounce elapsed. Enqueued [Sievra] to Channel<SyncRequest>.');
+          if (state.activeView === 'daemon') updateDaemonStatusCards();
+          triggerSyncPair('pair-1', false);
+        } else if (state.activeView === 'daemon') {
+          updateDaemonStatusCards();
+        }
+      }, 1000);
+    }
+
+    function simulateGitignoreEdit() {
+      const pair = getPairById('pair-1');
+      const gi = pair.detectedIgnoreFiles.find(f => f.fileName === '.gitignore');
+      if (gi && !gi.rawRules.includes('*.local.cache')) gi.rawRules.push('*.local.cache');
+      markPairFilterDirty(pair);
+      addLog('Debounce/Watcher', 'Detected IDE save on D:\\Projects\\Sievra\\.gitignore');
+      addLog('Info', 'Auto-recompiled bisync-filters.txt (+1 rule: *.local.cache) — MD5 changed, --resync flagged.');
+      showToast('.gitignore Auto-Synced', 'Recompiled bisync-filters.txt and flagged --resync.', 'warning');
+      renderChrome();
+      if (state.activeView === 'ignores') { updateIgnoreAutoDetectCard(); updateCompiledFiltersAndHash(); }
+    }
+
+    // =========================================================================
+    // 11. ADD SYNC FOLDER MODAL (DYNAMIC DESTINATIONS + REMOTE FOLDER PICKER)
+    // =========================================================================
+    function openAddFolderModal(prefillPath) {
+      const path = prefillPath || 'D:\\Projects\\NewMicroSaaS';
+      state.modalPresetPath = path;
+      const folderName = path.split('\\').filter(Boolean).pop() || 'Folder';
+      state.modalRemoteId = destinations[0].id;
+      state.modalRemoteSubPath = `Backup/${folderName}`;
+      state.modalSyncDirection = 'bisync';
+      state.modalShowPreview = false;
+      state.modalShowRemotePicker = false;
+
+      document.getElementById('add-modal-overlay').classList.remove('hidden');
+      document.getElementById('modal-local-input').value = path;
+      document.getElementById('modal-remote-subpath').value = state.modalRemoteSubPath;
+      document.getElementById('modal-remote-picker').classList.add('hidden');
+
+      createCustomDropdown('dd-modal-preset', {
+        value: folderIgnoreCatalog[path] ? path : 'custom',
+        menuWidth: 'w-full',
+        options: [
+          { value: 'D:\\Projects\\NewMicroSaaS', label: 'D:\\Projects\\NewMicroSaaS', badge: '.gitignore, .dockerignore', icon: 'folder-git-2' },
+          { value: 'D:\\Projects\\SvelteApp', label: 'D:\\Projects\\SvelteApp', badge: '.gitignore, .prettierignore', icon: 'folder-git-2' },
+          { value: 'C:\\Users\\Kevin\\Documents\\Notes', label: 'C:\\Users\\Kevin\\Documents\\Notes', badge: 'Default OS Temp', icon: 'folder' }
+        ],
+        onChange: (val) => {
+          document.getElementById('modal-local-input').value = val;
+          onModalLocalInput(val);
+        }
+      });
+
+      createCustomDropdown('dd-modal-remote', {
+        value: state.modalRemoteId,
+        menuWidth: 'w-full',
+        options: destinations.map(d => ({
+          value: d.id,
+          label: d.displayName,
+          subtitle: `${d.rcloneName}: (${d.providerLabel})`,
+          icon: getProviderIcon(d.providerType),
+          badge: d.isEncrypted ? 'crypt' : ''
+        })),
+        onChange: (val) => {
+          state.modalRemoteId = val;
+          if (state.modalShowRemotePicker) renderRemoteFolderPicker();
+        }
+      });
+
+      createCustomDropdown('dd-modal-direction', {
+        value: state.modalSyncDirection,
+        menuWidth: 'w-full',
+        options: [
+          { value: 'bisync', label: '2-Way Bisync', subtitle: 'Sync changes both ways', icon: 'arrow-left-right' },
+          { value: 'upload', label: '1-Way Upload', subtitle: 'Local → Remote', icon: 'upload-cloud' },
+          { value: 'download', label: '1-Way Download', subtitle: 'Remote → Local', icon: 'download-cloud' }
+        ],
+        onChange: (val) => { state.modalSyncDirection = val; }
+      });
+
+      updateModalAutoDetect(path);
+    }
+
+    function closeAddModal() { document.getElementById('add-modal-overlay').classList.add('hidden'); }
+
+    function onModalLocalInput(val) {
+      const trimmed = val.trim();
+      const folderName = trimmed.split('\\').filter(Boolean).pop() || 'Folder';
+      state.modalRemoteSubPath = `Backup/${folderName}`;
+      document.getElementById('modal-remote-subpath').value = state.modalRemoteSubPath;
+      updateModalAutoDetect(trimmed);
+    }
+
+    function toggleRemoteFolderPicker() {
+      state.modalShowRemotePicker = !state.modalShowRemotePicker;
+      const el = document.getElementById('modal-remote-picker');
+      el.classList.toggle('hidden', !state.modalShowRemotePicker);
+      if (state.modalShowRemotePicker) renderRemoteFolderPicker();
+    }
+
+    function renderRemoteFolderPicker() {
+      const el = document.getElementById('modal-remote-picker');
+      const dest = getDestById(state.modalRemoteId);
+      el.innerHTML = `
+        <div class="flex items-center justify-between text-2xs text-slate-500 dark:text-zinc-400">
+          <span class="font-mono">POST /operations/list (${dest.rcloneName}:)</span>
+          <button type="button" onclick="createNewRemoteFolder()" class="text-teal-600 dark:text-teal-400 font-medium hover:underline">+ New Folder</button>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          ${dest.folders.map(f => `
+            <button type="button" onclick="state.modalRemoteSubPath='${f}'; document.getElementById('modal-remote-subpath').value='${f}';" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-2xs font-mono border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-teal-500">
+              <i data-lucide="folder" class="w-3 h-3 text-teal-500"></i> ${f}
+            </button>
+          `).join('')}
+        </div>
+      `;
+      lucide.createIcons({ nodes: [el] });
+    }
+
+    function createNewRemoteFolder() {
+      const dest = getDestById(state.modalRemoteId);
+      const name = `Sievra-${Math.floor(Math.random() * 90 + 10)}`;
+      dest.folders.push(name);
+      state.modalRemoteSubPath = name;
+      document.getElementById('modal-remote-subpath').value = name;
+      addLog('Info', `POST /operations/mkdir {"fs":"${dest.rcloneName}:","remote":"${name}"}`);
+      renderRemoteFolderPicker();
+    }
+
+    function updateModalAutoDetect(localPath) {
+      const panel = document.getElementById('modal-detected-ignores');
+      const detected = folderIgnoreCatalog[localPath] || [];
+      if (detected.length > 0) {
+        const total = detected.reduce((s, f) => s + f.rawRules.length, 0);
+        const preview = detected.flatMap(f => [`# --- ${f.fileName} ---`, ...f.rawRules.map(convertGitignoreToRclone).filter(Boolean)]).join('\n');
+        panel.innerHTML = `
+          <div class="p-3.5 rounded-xl border border-teal-200 dark:border-teal-800/70 bg-teal-50/60 dark:bg-teal-950/30 space-y-2.5">
+            <div class="flex items-center gap-2 text-teal-800 dark:text-teal-300 font-semibold">
+              <i data-lucide="sparkles" class="w-4 h-4"></i>
+              <span>Auto-detected ignore files (${total} rules imported)</span>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              ${detected.map(f => `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-zinc-900 border border-teal-200 dark:border-teal-800 font-mono text-2xs text-teal-700 dark:text-teal-400"><i data-lucide="check" class="w-3 h-3"></i> ${f.fileName} (${f.rawRules.length})</span>`).join('')}
+            </div>
+            <button type="button" onclick="state.modalShowPreview=!state.modalShowPreview; updateModalAutoDetect(document.getElementById('modal-local-input').value.trim());" class="text-2xs font-medium text-teal-600 dark:text-teal-400 hover:underline inline-flex items-center gap-1">
+              <span>${state.modalShowPreview ? 'Hide' : 'Show'} auto-generated rclone rules</span>
+              <i data-lucide="${state.modalShowPreview ? 'chevron-up' : 'chevron-down'}" class="w-3 h-3"></i>
+            </button>
+            ${state.modalShowPreview ? `<pre class="p-2.5 rounded-lg bg-zinc-950 text-emerald-400 font-mono text-2xs max-h-32 overflow-auto">${preview}</pre>` : ''}
+          </div>
+        `;
+      } else {
+        panel.innerHTML = `
+          <div class="p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950/70 flex items-center gap-2 text-slate-600 dark:text-zinc-400">
+            <i data-lucide="info" class="w-4 h-4 text-teal-500 shrink-0"></i>
+            <span>No <span class="font-mono">.gitignore</span> found — default OS temp rules (<span class="font-mono">*.tmp</span>) will be applied.</span>
+          </div>
+        `;
+      }
+      lucide.createIcons({ nodes: [panel] });
+    }
+
+    function confirmAddSyncFolder() {
+      const localPath = document.getElementById('modal-local-input').value.trim();
+      const dest = getDestById(state.modalRemoteId);
+      const subPath = document.getElementById('modal-remote-subpath').value.trim();
+      const remotePath = `${dest.rcloneName}:${subPath}`;
+      if (!localPath) { showToast('Missing Path', 'Enter a Local Folder Path.', 'warning'); return; }
+      if (syncPairs.some(p => p.localPath.toLowerCase() === localPath.toLowerCase())) {
+        showToast('Already Paired', `${localPath} is already configured.`, 'warning'); return;
+      }
+      const name = localPath.split('\\').filter(Boolean).pop() || 'NewPair';
+      const detected = cloneCatalogForPath(localPath);
+      const newPair = {
+        id: 'pair-' + Date.now(),
+        name,
+        localPath,
+        remoteId: dest.id,
+        remotePath,
+        direction: state.modalSyncDirection,
+        conflictPolicy: 'none',
+        status: 'Synced',
+        paused: false,
+        lastSync: 'Just now',
+        autoWatchIgnoreFiles: true,
+        enabledIgnoreTypes: new Set(ignoreFileTypes),
+        detectedIgnoreFiles: detected,
+        enabledPresets: detected.length ? new Set() : new Set(['*.tmp']),
+        customRulesText: '',
+        savedHash: ''
+      };
+      newPair.savedHash = computeMD5Like(buildFilterTextForPair(newPair));
+      syncPairs.push(newPair);
+      state.selectedPairId = newPair.id;
+      closeAddModal();
+      const count = getActiveRuleEntries(newPair).length;
+      addLog('Info', `Added [${name}] → ${remotePath} (${state.modalSyncDirection}) with ${count} auto-imported ignore rules.`);
+      showToast('Sync Folder Added', `${name} paired with ${dest.displayName} (${count} ignore rules).`, 'success');
+      renderChrome();
+      mountCurrentViewShell();
+    }
+
+    // =========================================================================
+    // 12. CHROME & MASTER BOOTSTRAP
+    // =========================================================================
+    function renderChrome() {
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        const active = btn.dataset.nav === state.activeView;
+        btn.className = `nav-btn w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors ${
+          active ? 'bg-teal-600 text-white shadow-sm' : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-200/70 dark:hover:bg-zinc-800/70'
+        }`;
+      });
+      document.getElementById('nav-dest-badge').textContent = destinations.length;
+      document.getElementById('nav-pairs-badge').textContent = syncPairs.length;
+      document.getElementById('nav-ignore-warn').classList.toggle('hidden', !syncPairs.some(checkPairHashChanged));
+
+      const qd = document.getElementById('sidebar-quick-drives');
+      if (qd) {
+        qd.innerHTML = drives.map(d => {
+          const pct = Math.round(((d.totalGb - d.freeGb) / d.totalGb) * 100);
+          return `
+            <button onclick="navigateToPath('${d.id}')" class="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-200/60 dark:hover:bg-zinc-800/60 transition-colors">
+              <div class="flex items-center justify-between text-2xs">
+                <span class="font-medium text-slate-700 dark:text-zinc-300">${d.label}</span>
+                <span class="font-mono text-slate-400">${d.freeGb}G</span>
+              </div>
+              <div class="w-full h-1 rounded-full bg-slate-200 dark:bg-zinc-800 mt-1 overflow-hidden">
+                <div class="h-full bg-teal-500 rounded-full" style="width:${pct}%"></div>
+              </div>
+            </button>
+          `;
+        }).join('');
+      }
+
+      document.getElementById('sb-watched').textContent = `${syncPairs.filter(p => !p.paused).length} watched folders`;
+      const totalRules = syncPairs.reduce((s, p) => s + getActiveRuleEntries(p).length, 0);
+      document.getElementById('sb-rules').textContent = `${totalRules} active ignore rules`;
+    }
+
+    function mountCurrentViewShell() {
+      if (state.activeView === 'explorer') mountExplorerShell();
+      else if (state.activeView === 'destinations') mountDestinationsShell();
+      else if (state.activeView === 'pairs') mountSyncPairsShell();
+      else if (state.activeView === 'ignores') mountIgnoreRulesShell();
+      else if (state.activeView === 'daemon') mountDaemonShell();
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      applyTheme();
+      renderChrome();
+      mountCurrentViewShell();
+      lucide.createIcons();
+    });
+  </script>
+</body>
+</html>

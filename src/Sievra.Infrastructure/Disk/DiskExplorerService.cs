@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Sievra.Contracts;
 using Sievra.Contracts.DiskExplorer;
 using Sievra.Contracts.IgnoreRules;
@@ -25,6 +26,10 @@ public interface IDiskExplorerService
 
 public sealed class DiskExplorerService : IDiskExplorerService
 {
+    private static readonly Regex BisyncConflictFileRegex = new(
+        @"\.conflict\d*(?:\.|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     public IReadOnlyList<DriveInfoDto> GetReadyDrives()
     {
         var drives = new List<DriveInfoDto>();
@@ -75,7 +80,18 @@ public sealed class DiskExplorerService : IDiskExplorerService
                 "Directory path cannot be empty.");
         }
 
-        var normalizedPath = NormalizeDirectoryPath(path);
+        string normalizedPath;
+        try
+        {
+            normalizedPath = NormalizeDirectoryPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return Result<DirectoryContentsDto>.Failure(
+                SievraConstants.ErrorCodes.ValidationFailed,
+                $"Directory path '{path}' is invalid.");
+        }
+
         var dirInfo = new DirectoryInfo(normalizedPath);
 
         if (!dirInfo.Exists)
@@ -234,7 +250,7 @@ public sealed class DiskExplorerService : IDiskExplorerService
         }
 
         // Priority 4: Conflict marker (.conflict*)
-        if (!isDirectory && name.Contains(".conflict", StringComparison.OrdinalIgnoreCase))
+        if (!isDirectory && BisyncConflictFileRegex.IsMatch(name))
         {
             return (SievraConstants.FileItemStatuses.Conflict, null);
         }

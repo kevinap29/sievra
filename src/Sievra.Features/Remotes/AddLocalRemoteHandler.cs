@@ -31,7 +31,24 @@ public sealed class AddLocalRemoteHandler(
             return Result<RemoteDto>.Failure(SievraConstants.ErrorCodes.ValidationFailed, "Destination folder path is required.");
         }
 
-        var normalizedPath = Path.GetFullPath(request.FolderPath.Trim());
+        var rawFolderPath = request.FolderPath.Trim();
+        if (rawFolderPath.Length == 2 && char.IsLetter(rawFolderPath[0]) && rawFolderPath[1] == ':')
+        {
+            rawFolderPath += Path.DirectorySeparatorChar;
+        }
+
+        string normalizedPath;
+        try
+        {
+            normalizedPath = Path.GetFullPath(rawFolderPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return Result<RemoteDto>.Failure(
+                SievraConstants.ErrorCodes.ValidationFailed,
+                $"Destination folder path '{request.FolderPath}' is invalid.");
+        }
+
         if (!Directory.Exists(normalizedPath))
         {
             return Result<RemoteDto>.Failure(

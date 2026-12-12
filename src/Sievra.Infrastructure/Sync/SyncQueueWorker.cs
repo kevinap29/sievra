@@ -187,9 +187,16 @@ public sealed class SyncQueueWorker(
 
         _activeJobs.Clear();
         _runningPairs.Clear();
+        while (_channel.Reader.TryRead(out _))
+        {
+            // Drain stale queued items on explicit worker stop.
+        }
+
+        _queuedPairs.Clear();
         _pendingRequeuePairs.Clear();
         _mutatingLocalSyncPairs.Clear();
         _suppressWatcherUntilUtc.Clear();
+        stateNotifier.NotifyStateChanged();
     }
 
     public Task<Result> EnqueueAsync(Guid syncPairId, bool forceResync = false, CancellationToken ct = default)
@@ -274,6 +281,12 @@ public sealed class SyncQueueWorker(
         workerCts?.Dispose();
         _activeJobs.Clear();
         _runningPairs.Clear();
+        while (_channel.Reader.TryRead(out _))
+        {
+            // Drain stale queued items on dispose.
+        }
+
+        _queuedPairs.Clear();
         _pendingRequeuePairs.Clear();
         _mutatingLocalSyncPairs.Clear();
         _suppressWatcherUntilUtc.Clear();
@@ -689,6 +702,10 @@ public sealed class SyncQueueWorker(
                 finalStatus = new RcloneJobStatus(jobId, true, false, $"Unexpected polling error: {ex.Message}", 0);
             }
         }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+        }
         finally
         {
             if (mutatesLocalDisk)
@@ -846,13 +863,20 @@ public sealed class SyncQueueWorker(
         string logStatus,
         CancellationToken ct)
     {
+        await db.Entry(pair).ReloadAsync(CancellationToken.None).ConfigureAwait(false);
+        if (db.Entry(pair).State == EntityState.Detached)
+        {
+            logBuffer.Add(SievraConstants.LogLevels.Info, $"Sync [{pair.Name}] skipped finalizing failure because pair was deleted.");
+            return;
+        }
+
         syncLog.FinishedUtc = clock.UtcNow;
         syncLog.Status = logStatus;
         syncLog.Message = message;
-        pair.LastStatus = SievraConstants.SyncPairStatuses.Error;
+        pair.LastStatus = pair.IsPaused ? SievraConstants.SyncPairStatuses.Paused : SievraConstants.SyncPairStatuses.Error;
         pair.LastError = message;
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        await PruneOldSyncLogsAsync(db, pair.Id, ct).ConfigureAwait(false);
+        await db.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);
+        await PruneOldSyncLogsAsync(db, pair.Id, CancellationToken.None).ConfigureAwait(false);
         logBuffer.Add(SievraConstants.LogLevels.Error, $"Sync [{pair.Name}] start failed: {message}");
     }
 

@@ -54,8 +54,10 @@ public sealed class UpdateSyncPairHandler(
         }
 
         var normalizedDirection = request.Direction.ToLowerInvariant();
-        var switchedToBisync = !string.Equals(pair.Direction, SievraConstants.SyncDirections.Bisync, StringComparison.OrdinalIgnoreCase)
-            && normalizedDirection == SievraConstants.SyncDirections.Bisync;
+        var wasBisync = string.Equals(pair.Direction, SievraConstants.SyncDirections.Bisync, StringComparison.OrdinalIgnoreCase);
+        var isBisync = normalizedDirection == SievraConstants.SyncDirections.Bisync;
+        var switchedToBisync = !wasBisync && isBisync;
+        var switchedFromBisync = wasBisync && !isBisync;
 
         pair.Direction = normalizedDirection;
         pair.ConflictPolicy = request.ConflictPolicy.ToLowerInvariant();
@@ -68,6 +70,14 @@ public sealed class UpdateSyncPairHandler(
             if (!pair.IsPaused && pair.LastStatus != SievraConstants.SyncPairStatuses.Syncing)
             {
                 pair.LastStatus = SievraConstants.SyncPairStatuses.ResyncRequired;
+            }
+        }
+        else if (switchedFromBisync)
+        {
+            pair.RequiresResync = false;
+            if (!pair.IsPaused && pair.LastStatus == SievraConstants.SyncPairStatuses.ResyncRequired)
+            {
+                pair.LastStatus = SievraConstants.SyncPairStatuses.Pending;
             }
         }
 

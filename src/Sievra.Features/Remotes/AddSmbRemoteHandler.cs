@@ -43,6 +43,11 @@ public sealed class AddSmbRemoteHandler(
             return Result<RemoteDto>.Failure(SievraConstants.ErrorCodes.ValidationFailed, "SMB username is required.");
         }
 
+        if (request.Port is < 0 or > 65535)
+        {
+            return Result<RemoteDto>.Failure(SievraConstants.ErrorCodes.ValidationFailed, "SMB port must be between 1 and 65535.");
+        }
+
         var port = request.Port > 0 ? request.Port : 445;
         var host = request.Host.Trim().Trim('\\', '/');
         var share = request.ShareName.Trim().Trim('\\', '/');
@@ -93,7 +98,15 @@ public sealed class AddSmbRemoteHandler(
 
         await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         db.StorageRemotes.Add(entity);
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            try { await rcClient.DeleteConfigAsync(remoteName, CancellationToken.None).ConfigureAwait(false); } catch { /* best-effort rollback */ }
+            throw;
+        }
 
         logBuffer.Add(SievraConstants.LogLevels.Info, $"Added NAS SMB destination '{entity.DisplayName}' ({hostDisplay}).");
         stateNotifier.NotifyStateChanged();

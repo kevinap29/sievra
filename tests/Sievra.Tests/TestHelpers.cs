@@ -105,6 +105,7 @@ internal sealed class FakeRcloneRcClient : IRcloneRcClient
     public List<Dictionary<string, object?>> CreatedConfigs { get; } = [];
     public List<(string Endpoint, Dictionary<string, object?> Payload)> StartedJobs { get; } = [];
     public Func<string, Result<RcloneAboutResult>>? AboutHandler { get; set; }
+    public Func<string, Dictionary<string, object?>, CancellationToken, Task<Result<long>>>? StartAsyncSyncJobHandler { get; set; }
     public Func<long, CancellationToken, Task<Result<RcloneJobStatus>>>? GetJobStatusHandler { get; set; }
 
     public Task<Result<JsonDocument>> PostAsync(string endpoint, object? payload, CancellationToken ct = default)
@@ -141,6 +142,11 @@ internal sealed class FakeRcloneRcClient : IRcloneRcClient
     public Task<Result<long>> StartAsyncSyncJobAsync(string endpoint, Dictionary<string, object?> payload, CancellationToken ct = default)
     {
         StartedJobs.Add((endpoint, payload));
+        if (StartAsyncSyncJobHandler is not null)
+        {
+            return StartAsyncSyncJobHandler(endpoint, payload, ct);
+        }
+
         return Task.FromResult(Result<long>.Success(StartedJobs.Count));
     }
 

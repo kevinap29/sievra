@@ -60,13 +60,52 @@ public static class PathOverlapValidator
         var trimmed = path.Trim();
         if (trimmed.Length == 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
         {
-            return trimmed + @"\";
+            trimmed += Path.DirectorySeparatorChar;
         }
 
         var full = Path.GetFullPath(trimmed);
         return full.Length > 3
             ? full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             : full;
+    }
+
+    public static bool TryNormalizePath(string? path, out string normalizedPath)
+    {
+        normalizedPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            normalizedPath = NormalizePath(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    public static bool HasTraversalSegments(string? relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath))
+        {
+            return false;
+        }
+
+        var normalized = relativePath.Replace('\\', '/');
+        foreach (var segment in normalized.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = segment.Trim();
+            if (trimmed is "." or "..")
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string EnsureTrailingSeparator(string normalizedPath)

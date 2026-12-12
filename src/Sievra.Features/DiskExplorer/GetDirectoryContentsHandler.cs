@@ -30,7 +30,17 @@ public sealed class GetDirectoryContentsHandler(
                 "Path is required.");
         }
 
-        var normalizedQueryPath = NormalizePathForComparison(request.Path);
+        string normalizedQueryPath;
+        try
+        {
+            normalizedQueryPath = NormalizePathForComparison(request.Path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return Result<DirectoryContentsDto>.Failure(
+                SievraConstants.ErrorCodes.ValidationFailed,
+                $"Path '{request.Path}' is invalid.");
+        }
 
         await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var pairs = await db.SyncPairs

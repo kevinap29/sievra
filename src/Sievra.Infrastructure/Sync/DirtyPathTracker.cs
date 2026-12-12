@@ -65,5 +65,23 @@ public sealed class DirtyPathTracker : IDirtyPathTracker
     }
 
     private static string Normalize(string path)
-        => Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    {
+        var trimmed = path.Trim();
+        if (trimmed.Length == 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
+        {
+            trimmed += Path.DirectorySeparatorChar;
+        }
+
+        try
+        {
+            var full = Path.GetFullPath(trimmed);
+            return full.Length > 3
+                ? full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                : full;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return trimmed;
+        }
+    }
 }

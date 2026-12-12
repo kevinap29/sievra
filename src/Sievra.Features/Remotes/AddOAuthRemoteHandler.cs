@@ -69,7 +69,15 @@ public sealed class AddOAuthRemoteHandler(
 
         await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         db.StorageRemotes.Add(entity);
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            try { await rcClient.DeleteConfigAsync(remoteName, CancellationToken.None).ConfigureAwait(false); } catch { /* best-effort rollback */ }
+            throw;
+        }
 
         logBuffer.Add(SievraConstants.LogLevels.Info, $"Added Google Drive destination '{entity.DisplayName}' ({entity.RcloneRemoteName}).");
         stateNotifier.NotifyStateChanged();

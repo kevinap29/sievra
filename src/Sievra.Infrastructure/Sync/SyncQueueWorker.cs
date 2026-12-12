@@ -672,7 +672,7 @@ public sealed class SyncQueueWorker(
             Direction = pair.Direction,
             IsResync = isResync,
             StartedUtc = clock.UtcNow,
-            Status = SievraConstants.SyncLogStatuses.Failed,
+            Status = SievraConstants.SyncLogStatuses.Running,
             Message = "In progress"
         };
 

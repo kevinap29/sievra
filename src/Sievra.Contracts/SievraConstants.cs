@@ -80,6 +80,7 @@ public static class SievraConstants
 
     public static class SyncLogStatuses
     {
+        public const string Running = "Running";
         public const string Success = "Success";
         public const string Failed = "Failed";
         public const string Conflict = "Conflict";

@@ -15,7 +15,8 @@ public sealed record SyncPayloadOptions(
     bool IsResync,
     string FilterFilePath,
     string BisyncWorkDir,
-    bool CheckAccess);
+    bool CheckAccess,
+    Guid? RunId = null);
 
 public sealed record RcloneSyncRequestPayload(
     string Endpoint,
@@ -25,7 +26,10 @@ public sealed record RcloneSyncRequestPayload(
 
 public static class RclonePayloadBuilder
 {
-    public static string BuildGroupName(Guid syncPairId) => $"job/{syncPairId:D}";
+    public static string BuildGroupName(Guid syncPairId, Guid? runId = null) =>
+        runId.HasValue
+            ? $"job/{syncPairId:D}/{runId.Value:N}"
+            : $"job/{syncPairId:D}";
 
     public static string BuildRemoteFullPath(
         string rcloneRemoteName,
@@ -91,7 +95,7 @@ public static class RclonePayloadBuilder
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        var group = BuildGroupName(options.SyncPairId);
+        var group = BuildGroupName(options.SyncPairId, options.RunId);
         var remoteFull = BuildRemoteFullPath(
             options.RcloneRemoteName,
             options.ProviderType,
@@ -113,6 +117,10 @@ public static class RclonePayloadBuilder
                 ["conflictResolve"] = options.ConflictPolicy,
                 ["resync"] = options.IsResync,
                 ["checkAccess"] = options.CheckAccess,
+                ["_filter"] = new Dictionary<string, object?>
+                {
+                    ["IgnoreCase"] = true
+                },
                 ["_async"] = true,
                 ["_group"] = group
             };
@@ -140,7 +148,8 @@ public static class RclonePayloadBuilder
             ["dstFs"] = dstFs,
             ["_filter"] = new Dictionary<string, object?>
             {
-                ["FilterFrom"] = new[] { options.FilterFilePath }
+                ["FilterFrom"] = new[] { options.FilterFilePath },
+                ["IgnoreCase"] = true
             },
             ["_async"] = true,
             ["_group"] = group
@@ -268,6 +277,6 @@ public static class RclonePayloadBuilder
 
         var normalized = hostDisplay.Replace('\\', '/').Trim('/');
         var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        return segments.Length >= 2 ? segments[1] : null;
+        return segments.Length >= 2 ? string.Join('/', segments.Skip(1)) : null;
     }
 }

@@ -38,6 +38,10 @@ public sealed class RclonePayloadBuilderTests
         Assert.Equal(true, initialResync.Body["recover"]);
         Assert.Equal(true, initialResync.Body["resync"]);
         Assert.Equal("newer", initialResync.Body["resyncMode"]);
+        var bisyncFilter = Assert.IsType<Dictionary<string, object?>>(initialResync.Body["_filter"]);
+        Assert.Equal(true, bisyncFilter["IgnoreCase"]);
+        Assert.False(bisyncFilter.ContainsKey("FilterFrom"));
+        Assert.False(bisyncFilter.ContainsKey("FilterRule"));
 
         // Normal bisync (IsResync = false) must omit resyncMode to avoid rclone CLI flag conflict
         var incremental = RclonePayloadBuilder.BuildSyncPayload(new SyncPayloadOptions(
@@ -76,7 +80,10 @@ public sealed class RclonePayloadBuilderTests
         Assert.Equal(@"D:\Docs", uploadCopy.Body["srcFs"]);
         Assert.Equal("nas-smb:Backups/Docs", uploadCopy.Body["dstFs"]);
         Assert.Equal(true, uploadCopy.Body["_async"]);
-        Assert.True(uploadCopy.Body.ContainsKey("_filter"));
+        var copyFilter = Assert.IsType<Dictionary<string, object?>>(uploadCopy.Body["_filter"]);
+        var filterFrom = Assert.IsType<string[]>(copyFilter["FilterFrom"]);
+        Assert.Single(filterFrom, filterFile);
+        Assert.Equal(true, copyFilter["IgnoreCase"]);
 
         var uploadMirror = RclonePayloadBuilder.BuildSyncPayload(new SyncPayloadOptions(
             pairId, @"D:\Docs", "gdrive-1", "drive", null, "Docs",

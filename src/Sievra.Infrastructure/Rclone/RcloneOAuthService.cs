@@ -21,6 +21,15 @@ public sealed partial class RcloneOAuthService(
     AppPaths appPaths,
     IDaemonLogBuffer logBuffer) : IRcloneOAuthService
 {
+    private const string EnvDriveClientId = "RCLONE_DRIVE_CLIENT_ID";
+    private const string EnvDriveClientSecret = "RCLONE_DRIVE_CLIENT_SECRET";
+
+    private static readonly string[] OAuthSanitizedEnvVars =
+    [
+        EnvDriveClientId,
+        EnvDriveClientSecret
+    ];
+
     private static readonly TimeSpan DefaultOAuthTimeout = TimeSpan.FromMinutes(3);
 
     public async Task<Result<OAuthTokenResultDto>> AuthorizeGoogleDriveAsync(
@@ -48,15 +57,18 @@ public sealed partial class RcloneOAuthService(
         startInfo.ArgumentList.Add("authorize");
         startInfo.ArgumentList.Add("drive");
 
+        // Strip inherited Drive OAuth & config-encryption env vars so host config cannot hijack OAuth.
+        SanitizeOAuthProcessEnvironment(startInfo.Environment);
+
         // Pass custom OAuth client credentials via process environment variables — never CLI args.
         if (!string.IsNullOrWhiteSpace(customClientId))
         {
-            startInfo.Environment["RCLONE_DRIVE_CLIENT_ID"] = customClientId.Trim();
+            startInfo.Environment[EnvDriveClientId] = customClientId.Trim();
         }
 
         if (!string.IsNullOrWhiteSpace(customClientSecret))
         {
-            startInfo.Environment["RCLONE_DRIVE_CLIENT_SECRET"] = customClientSecret.Trim();
+            startInfo.Environment[EnvDriveClientSecret] = customClientSecret.Trim();
         }
 
         logBuffer.Add(SievraConstants.LogLevels.Info, "Starting Google Drive OAuth2 authorization via bundled rclone...");
@@ -87,15 +99,21 @@ public sealed partial class RcloneOAuthService(
                 SievraConstants.ErrorCodes.OAuthCancelled,
                 "Google Drive OAuth2 authorization was cancelled or timed out.");
         }
+        finally
+        {
+            KillSafely(proc);
+        }
 
         var stdout = await stdoutTask.ConfigureAwait(false);
         var stderr = await stderrTask.ConfigureAwait(false);
 
         if (proc.ExitCode != 0)
         {
-            var safeErr = string.IsNullOrWhiteSpace(stderr)
+            var rawErr = string.IsNullOrWhiteSpace(stderr)
                 ? $"rclone authorize exited with code {proc.ExitCode}."
                 : stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Trim() ?? "OAuth failed.";
+            var safeErr = RcloneEncryptionPromptDriver.SanitizeDiagnosticOutput(rawErr, customClientSecret?.Trim());
+
             logBuffer.Add(SievraConstants.LogLevels.Error, $"Google Drive OAuth2 failed: {safeErr}");
             return Result<OAuthTokenResultDto>.Failure(SievraConstants.ErrorCodes.RcloneError, safeErr);
         }
@@ -111,6 +129,41 @@ public sealed partial class RcloneOAuthService(
 
         logBuffer.Add(SievraConstants.LogLevels.Info, "Google Drive OAuth2 token received securely (not logged).");
         return Result<OAuthTokenResultDto>.Success(new OAuthTokenResultDto(tokenJson, AccountEmail: null));
+    }
+
+    /// <summary>
+    /// Removes inherited rclone Drive OAuth and config-encryption environment variables
+    /// case-insensitively so host-level configuration cannot override or interfere with OAuth.
+    /// </summary>
+    public static void SanitizeOAuthProcessEnvironment(IDictionary<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+
+        RcloneEncryptionPromptDriver.SanitizeEncryptionProcessEnvironment(environment, includeConfigPass: true);
+
+        List<string>? keysToRemove = null;
+        foreach (var key in environment.Keys)
+        {
+            foreach (var target in OAuthSanitizedEnvVars)
+            {
+                if (string.Equals(key, target, StringComparison.OrdinalIgnoreCase))
+                {
+                    keysToRemove ??= [];
+                    keysToRemove.Add(key);
+                    break;
+                }
+            }
+        }
+
+        if (keysToRemove is null)
+        {
+            return;
+        }
+
+        foreach (var key in keysToRemove)
+        {
+            environment.Remove(key);
+        }
     }
 
     public static string? ExtractOAuthTokenJson(string stdout)

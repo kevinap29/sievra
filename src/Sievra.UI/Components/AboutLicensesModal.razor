@@ -20,7 +20,7 @@
                     <SievraIcon Name="sievra-logo" Class="w-6 h-6 shrink-0 rounded-md shadow-sm" />
                     <div>
                         <h3 id="about-modal-title" class="text-sm font-semibold text-slate-900 dark:text-zinc-100">About Sievra & Third-Party Licenses</h3>
-                        <p class="text-2xs text-slate-500 dark:text-zinc-400">Clean File Manager & Multi-Destination Sync • v@update.CurrentVersion (Phase 1 MVP)</p>
+                        <p class="text-2xs text-slate-500 dark:text-zinc-400">Clean File Manager & Multi-Destination Sync • v@(update.CurrentVersion) (Phase 1 MVP)</p>
                     </div>
                 </div>
                 <button type="button"
@@ -42,7 +42,7 @@
                         </span>
                         <div class="flex items-center gap-1.5">
                             <span class="px-2 py-0.5 rounded-full text-2xs font-mono bg-slate-200/70 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300">
-                                v@update.CurrentVersion
+                                v@(update.CurrentVersion)
                             </span>
                             @if (update.IsInstalledViaVelopack)
                             {
@@ -79,7 +79,7 @@
                     {
                         <div class="space-y-1">
                             <div class="flex items-center justify-between text-2xs font-mono text-teal-700 dark:text-teal-400">
-                                <span>Downloading v@update.AvailableVersion...</span>
+                                <span>Downloading v@(update.AvailableVersion)...</span>
                                 <span>@update.DownloadProgressPercent%</span>
                             </div>
                             <div class="w-full h-1.5 rounded-full bg-slate-200 dark:bg-zinc-800 overflow-hidden">

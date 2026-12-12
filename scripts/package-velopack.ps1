@@ -21,6 +21,10 @@
 
 .PARAMETER ForceFetchRclone
     Force re-downloading and verifying rclone.exe via scripts/fetch-rclone.ps1.
+
+.PARAMETER ReadyToRun
+    Enable ReadyToRun (Crossgen2) ahead-of-time compilation during dotnet publish.
+    Default: false (faster packaging and smaller installer).
 #>
 [CmdletBinding()]
 param(
@@ -41,7 +45,10 @@ param(
     [switch]$SkipTests,
 
     [Parameter()]
-    [switch]$ForceFetchRclone
+    [switch]$ForceFetchRclone,
+
+    [Parameter()]
+    [switch]$ReadyToRun
 )
 
 Set-StrictMode -Version Latest
@@ -152,6 +159,8 @@ if (Test-Path -LiteralPath $publishDir) {
 }
 New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
 
+$readyToRunValue = if ($ReadyToRun) { 'true' } else { 'false' }
+
 $publishArgs = @(
     'publish',
     $appProject,
@@ -159,6 +168,7 @@ $publishArgs = @(
     '-f', 'net10.0-windows10.0.19041.0',
     '-r', 'win-x64',
     '--self-contained', 'true',
+    "-p:PublishReadyToRun=$readyToRunValue",
     "-p:Version=$Version",
     "-p:ApplicationDisplayVersion=$Version",
     "-p:SievraUpdateFeedUrl=$UpdateFeedUrl",
@@ -196,11 +206,11 @@ $dotnetToolsDir = Join-Path $env:USERPROFILE '.dotnet\tools'
 $vpkFallbackPath = Join-Path $dotnetToolsDir 'vpk.exe'
 
 if ($null -eq $vpkCmd -and (-not (Test-Path -LiteralPath $vpkFallbackPath))) {
-    Write-Host "Velopack CLI (vpk) not found. Installing global dotnet tool 'vpk'..." -ForegroundColor Yellow
+    Write-Host "Velopack CLI (vpk) not found. Installing global dotnet tool 'vpk' (v0.0.1298)..." -ForegroundColor Yellow
     $global:LASTEXITCODE = 0
-    & dotnet tool install -g vpk
+    & dotnet tool install -g vpk --version 0.0.1298
     if ($LASTEXITCODE -ne 0) {
-        throw "Failed to install Velopack CLI ('vpk'). Install manually with: dotnet tool install -g vpk"
+        throw "Failed to install Velopack CLI ('vpk'). Install manually with: dotnet tool install -g vpk --version 0.0.1298"
     }
 }
 

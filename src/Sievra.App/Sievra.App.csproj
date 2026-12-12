@@ -25,6 +25,8 @@
     <!-- Windows Unpackaged Desktop -->
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <PublishReadyToRun Condition="'$(PublishReadyToRun)' == ''">false</PublishReadyToRun>
+    <SatelliteResourceLanguages>en-US;id-ID</SatelliteResourceLanguages>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.19041.0</SupportedOSPlatformVersion>
     <TargetPlatformMinVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.19041.0</TargetPlatformMinVersion>
   </PropertyGroup>
@@ -83,6 +85,19 @@
         <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       </Content>
+    </ItemGroup>
+  </Target>
+
+  <!-- Trim unused Windows App SDK .mui locale payloads (keep only en-US and id-ID) -->
+  <Target Name="TrimUnusedWindowsAppSdkMuiResources"
+          AfterTargets="AddMicrosoftWindowsAppSDKPayloadFilesFromComponents;AddMicrosoftWindowsAppSDKPayloadFilesFromMsix"
+          BeforeTargets="AssignTargetPaths;CoreCompile">
+    <ItemGroup>
+      <_UnusedWindowsAppSdkMui Include="@(None)"
+                               Condition="'%(None.Extension)' == '.mui'
+                                          And !$([System.String]::Copy('%(None.Link)').StartsWith('en-US\', System.StringComparison.OrdinalIgnoreCase))
+                                          And !$([System.String]::Copy('%(None.Link)').StartsWith('id-ID\', System.StringComparison.OrdinalIgnoreCase))" />
+      <None Remove="@(_UnusedWindowsAppSdkMui)" />
     </ItemGroup>
   </Target>
 </Project>

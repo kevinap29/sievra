@@ -49,6 +49,18 @@ public sealed class RcloneRcClient(
 {
     private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web);
 
+    /// <summary>
+    /// Creates HTTP JSON content with an exact <c>Content-Type: application/json</c> header
+    /// (without <c>; charset=utf-8</c>) and zero UTF-8 BOM, as required by rclone's RC HTTP server.
+    /// </summary>
+    public static ByteArrayContent CreateJsonContent(string jsonBody)
+    {
+        ArgumentNullException.ThrowIfNull(jsonBody);
+        var content = new ByteArrayContent(Encoding.UTF8.GetBytes(jsonBody));
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        return content;
+    }
+
     public async Task<Result<JsonDocument>> PostAsync(string endpoint, object? payload, CancellationToken ct = default)
     {
         if (!daemonService.IsRunning
@@ -66,7 +78,7 @@ public sealed class RcloneRcClient(
 
         using var request = new HttpRequestMessage(HttpMethod.Post, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Basic", daemonService.BasicAuthHeaderValue);
-        request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
+        request.Content = CreateJsonContent(jsonBody);
 
         try
         {
@@ -159,14 +171,18 @@ public sealed class RcloneRcClient(
         {
             foreach (var item in listElement.EnumerateArray())
             {
-                var isDir = item.TryGetProperty("IsDir", out var dirProp) && dirProp.GetBoolean();
+                var isDir = TryGetBoolean(item, "IsDir");
                 if (!isDir)
                 {
                     continue;
                 }
 
-                var name = item.TryGetProperty("Name", out var nameProp) ? nameProp.GetString() : null;
-                var path = item.TryGetProperty("Path", out var pathProp) ? pathProp.GetString() : null;
+                var name = item.TryGetProperty("Name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String
+                    ? nameProp.GetString()
+                    : null;
+                var path = item.TryGetProperty("Path", out var pathProp) && pathProp.ValueKind == JsonValueKind.String
+                    ? pathProp.GetString()
+                    : null;
 
                 if (string.IsNullOrWhiteSpace(name))
                 {
@@ -187,7 +203,8 @@ public sealed class RcloneRcClient(
 
     public async Task<Result> MakeDirectoryAsync(string fsSpec, string remotePath, CancellationToken ct = default)
     {
-        var result = await PostAsync("/operations/mkdir", new { fs = fsSpec, remote = remotePath.Trim('/') }, ct).ConfigureAwait(false);
+        var normalizedRemote = (remotePath ?? string.Empty).Replace('\\', '/').Trim('/');
+        var result = await PostAsync("/operations/mkdir", new { fs = fsSpec, remote = normalizedRemote }, ct).ConfigureAwait(false);
         if (result.IsFailure)
         {
             return Result.Failure(result.Error!);
@@ -252,10 +269,12 @@ public sealed class RcloneRcClient(
 
         using var doc = result.Value!;
         var root = doc.RootElement;
-        var finished = root.TryGetProperty("finished", out var finProp) && finProp.GetBoolean();
-        var success = root.TryGetProperty("success", out var sucProp) && sucProp.GetBoolean();
-        var error = root.TryGetProperty("error", out var errProp) ? errProp.GetString() : null;
-        var duration = root.TryGetProperty("duration", out var durProp) && durProp.TryGetDouble(out var d) ? d : 0d;
+        var finished = TryGetBoolean(root, "finished");
+        var success = TryGetBoolean(root, "success");
+        var error = root.TryGetProperty("error", out var errProp) && errProp.ValueKind == JsonValueKind.String
+            ? errProp.GetString()
+            : null;
+        var duration = root.TryGetProperty("duration", out var durProp) && durProp.ValueKind == JsonValueKind.Number && durProp.TryGetDouble(out var d) ? d : 0d;
 
         return Result<RcloneJobStatus>.Success(new RcloneJobStatus(
             jobId,
@@ -278,7 +297,9 @@ public sealed class RcloneRcClient(
 
         var bytes = TryGetInt64(root, "bytes") ?? 0L;
         var totalBytes = TryGetInt64(root, "totalBytes") ?? 0L;
-        var speed = root.TryGetProperty("speed", out var spd) && spd.TryGetDouble(out var s) ? s : 0d;
+        var speed = root.TryGetProperty("speed", out var spd)
+            && spd.ValueKind == JsonValueKind.Number
+            && spd.TryGetDouble(out var s) ? s : 0d;
         var transfers = (int)(TryGetInt64(root, "transfers") ?? 0L);
         var totalTransfers = (int)(TryGetInt64(root, "totalTransfers") ?? 0L);
         var errors = (int)(TryGetInt64(root, "errors") ?? 0L);
@@ -289,7 +310,7 @@ public sealed class RcloneRcClient(
         {
             foreach (var item in transferring.EnumerateArray())
             {
-                if (item.TryGetProperty("name", out var nameProp))
+                if (item.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String)
                 {
                     currentFile = nameProp.GetString();
                     if (!string.IsNullOrWhiteSpace(currentFile))
@@ -320,6 +341,17 @@ public sealed class RcloneRcClient(
 
         result.Value?.Dispose();
         return Result.Success();
+    }
+
+    private static bool TryGetBoolean(JsonElement root, string propertyName)
+    {
+        if (root.TryGetProperty(propertyName, out var prop)
+            && prop.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            return prop.ValueKind == JsonValueKind.True;
+        }
+
+        return false;
     }
 
     private static long? TryGetInt64(JsonElement root, string propertyName)

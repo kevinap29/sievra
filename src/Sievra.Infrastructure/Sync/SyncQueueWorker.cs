@@ -48,6 +48,8 @@ public sealed class SyncQueueWorker(
     IDaemonStateNotifier stateNotifier,
     ILogger<SyncQueueWorker> logger) : ISyncOrchestrator
 {
+    private const string RcloneCheckAccessMarkerFile = "RCLONE_TEST";
+
     private readonly Channel<SyncWorkItem> _channel = Channel.CreateUnbounded<SyncWorkItem>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
 
@@ -351,7 +353,36 @@ public sealed class SyncQueueWorker(
         }
 
         var isResync = isBisync && forceResync;
+        var isLocal = string.Equals(pair.StorageRemote.ProviderType, SievraConstants.ProviderTypes.Local, StringComparison.OrdinalIgnoreCase);
 
+        var remoteFullPath = RclonePayloadBuilder.BuildRemoteFullPath(
+            pair.StorageRemote.RcloneRemoteName,
+            pair.StorageRemote.ProviderType,
+            pair.StorageRemote.HostDisplay,
+            pair.RemoteSubPath);
+
+        var checkAccess = false;
+        if (isLocal)
+        {
+            var root = Path.GetPathRoot(remoteFullPath);
+            if (!string.IsNullOrEmpty(root) && !Directory.Exists(root))
+            {
+                const string disconnectedMsg = "Local / USB target drive is disconnected or unavailable.";
+                await RecordFailureAsync(db, pair, isResync, disconnectedMsg, SievraConstants.SyncLogStatuses.Failed, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (!Directory.Exists(remoteFullPath))
+            {
+                Directory.CreateDirectory(remoteFullPath);
+            }
+
+            checkAccess = File.Exists(Path.Combine(pair.LocalPath, RcloneCheckAccessMarkerFile))
+                && File.Exists(Path.Combine(remoteFullPath, RcloneCheckAccessMarkerFile));
+        }
+
+        var syncLogId = Guid.NewGuid();
         var payload = RclonePayloadBuilder.BuildSyncPayload(new SyncPayloadOptions(
             SyncPairId: pair.Id,
             LocalPath: pair.LocalPath,
@@ -365,17 +396,12 @@ public sealed class SyncQueueWorker(
             IsResync: isResync,
             FilterFilePath: filterFilePath,
             BisyncWorkDir: appPaths.BisyncWorkDir,
-            CheckAccess: string.Equals(pair.StorageRemote.ProviderType, SievraConstants.ProviderTypes.Local, StringComparison.OrdinalIgnoreCase)));
-
-        if (string.Equals(pair.StorageRemote.ProviderType, SievraConstants.ProviderTypes.Local, StringComparison.OrdinalIgnoreCase)
-            && !Directory.Exists(payload.RemoteFullPath))
-        {
-            Directory.CreateDirectory(payload.RemoteFullPath);
-        }
+            CheckAccess: checkAccess,
+            RunId: syncLogId));
 
         var syncLog = new SyncLog
         {
-            Id = Guid.NewGuid(),
+            Id = syncLogId,
             SyncPairId = pair.Id,
             Direction = pair.Direction,
             IsResync = isResync,
@@ -645,6 +671,11 @@ public sealed class SyncQueueWorker(
 
     private static IReadOnlyList<string> ParseEnabledIgnoreTypes(string json)
     {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return SievraConstants.SupportedIgnoreFiles;
+        }
+
         try
         {
             return JsonSerializer.Deserialize<List<string>>(json) ?? [.. SievraConstants.SupportedIgnoreFiles];

@@ -38,7 +38,10 @@ public sealed class RcloneDaemonService(
     IHttpClientFactory httpClientFactory,
     ILogger<RcloneDaemonService> logger) : IRcloneDaemonService
 {
-    private const string RcloneEncryptedHeader = "RCLONE_ENCRYPT_V0:";
+    public const string HealthCheckEndpoint = "/rc/noopauth";
+
+    private const int MaxFailureBodySnippetLength = 200;
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private volatile Process? _process;
@@ -91,17 +94,29 @@ public sealed class RcloneDaemonService(
     public string? StartupError => _startupError;
     public string? BasicAuthHeaderValue => _basicAuthHeaderValue;
 
-    public async Task<Result> StartAsync(CancellationToken ct = default)
+    public Task<Result> StartAsync(CancellationToken ct = default)
+        => StartInternalAsync(ct, isAutoRestart: false);
+
+    private async Task<Result> StartInternalAsync(CancellationToken ct, bool isAutoRestart)
     {
         await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (isAutoRestart && (_intentionalStop || ct.IsCancellationRequested))
+            {
+                return Result.Success();
+            }
+
             if (IsRunning)
             {
                 return Result.Success();
             }
 
-            _intentionalStop = false;
+            if (!isAutoRestart)
+            {
+                _intentionalStop = false;
+            }
+
             _startupError = null;
             appPaths.EnsureDirectoriesExist();
 
@@ -155,27 +170,48 @@ public sealed class RcloneDaemonService(
                 startInfo.ArgumentList.Add(arg);
             }
 
+            // Strip conflicting inherited rclone password overrides before injecting Sievra's secrets
+            RcloneEncryptionPromptDriver.SanitizeEncryptionProcessEnvironment(
+                startInfo.Environment,
+                includeConfigPass: false);
+
             // Secrets strictly passed via process environment variables — NEVER via CLI arguments
             startInfo.Environment["RCLONE_CONFIG_PASS"] = masterKey;
             startInfo.Environment["RCLONE_RC_USER"] = rcUser;
             startInfo.Environment["RCLONE_RC_PASS"] = rcPass;
 
+            var startupStderr = new StartupStderrCapture();
             var proc = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
             proc.OutputDataReceived += (_, e) =>
             {
                 if (!string.IsNullOrWhiteSpace(e.Data))
                 {
-                    logBuffer.Add(SievraConstants.LogLevels.Info, $"[rclone] {e.Data}");
+                    var sanitized = SanitizeRuntimeSecret(e.Data, masterKey, rcPass, authHeader).Trim();
+                    if (!string.IsNullOrEmpty(sanitized))
+                    {
+                        logBuffer.Add(SievraConstants.LogLevels.Info, $"[rclone] {sanitized}");
+                    }
                 }
             };
             proc.ErrorDataReceived += (_, e) =>
             {
                 if (!string.IsNullOrWhiteSpace(e.Data))
                 {
-                    var level = e.Data.Contains("ERROR", StringComparison.OrdinalIgnoreCase)
+                    var sanitized = SanitizeRuntimeSecret(e.Data, masterKey, rcPass, authHeader).Trim();
+                    if (string.IsNullOrEmpty(sanitized))
+                    {
+                        return;
+                    }
+
+                    if (startupStderr.IsActive)
+                    {
+                        startupStderr.Record(sanitized);
+                    }
+
+                    var level = sanitized.Contains("ERROR", StringComparison.OrdinalIgnoreCase)
                         ? SievraConstants.LogLevels.Error
                         : SievraConstants.LogLevels.Info;
-                    logBuffer.Add(level, $"[rclone] {e.Data}");
+                    logBuffer.Add(level, $"[rclone] {sanitized}");
                 }
             };
 
@@ -213,11 +249,19 @@ public sealed class RcloneDaemonService(
             _endpointUrl = $"http://{_endpointDisplay}";
             _basicAuthHeaderValue = authHeader;
 
-            var ready = await WaitForDaemonReadyAsync(_endpointUrl, authHeader, proc, ct).ConfigureAwait(false);
+            var (ready, failureDetail) = await WaitForDaemonReadyAsync(
+                _endpointUrl,
+                authHeader,
+                masterKey,
+                rcPass,
+                proc,
+                startupStderr,
+                ct).ConfigureAwait(false);
+            startupStderr.Stop();
             if (!ready)
             {
                 await CleanupProcessInternalAsync().ConfigureAwait(false);
-                _startupError = "rclone rcd failed health check (/core/noop) during startup.";
+                _startupError = FormatStartupHealthCheckFailure(failureDetail, masterKey, rcPass, authHeader);
                 logBuffer.Add(SievraConstants.LogLevels.Error, _startupError);
                 stateNotifier.NotifyStateChanged();
                 return Result.Failure(SievraConstants.ErrorCodes.DaemonOffline, _startupError);
@@ -230,7 +274,7 @@ public sealed class RcloneDaemonService(
                 SievraConstants.LogLevels.Info,
                 $"rclone rcd online at {_endpointDisplay} (PID {_processId}, {_rcloneVersion ?? "unknown version"}) with per-session HTTP Basic Auth.");
 
-            StartWatchdog();
+            StartWatchdog(cancelPrevious: !isAutoRestart);
             stateNotifier.NotifyStateChanged();
             return Result.Success();
         }
@@ -288,10 +332,10 @@ public sealed class RcloneDaemonService(
     public void Dispose()
     {
         _intentionalStop = true;
-        try { _watchdogCts?.Cancel(); } catch { /* ignore */ }
-        _watchdogCts?.Dispose();
+        var cts = _watchdogCts;
         _watchdogCts = null;
         _watchdogTask = null;
+        try { cts?.Cancel(); } catch (ObjectDisposedException) { /* ignore */ }
         _ = CleanupProcessInternalAsync();
         _lifecycleLock.Dispose();
     }
@@ -307,14 +351,12 @@ public sealed class RcloneDaemonService(
         var configPath = appPaths.RcloneConfigPath;
         if (File.Exists(configPath))
         {
-            var firstLine = await ReadFirstLineAsync(configPath, ct).ConfigureAwait(false);
-            if (!string.IsNullOrEmpty(firstLine)
-                && firstLine.StartsWith(RcloneEncryptedHeader, StringComparison.Ordinal))
+            if (await RcloneEncryptionPromptDriver.IsEncryptedConfigFileAsync(configPath, ct).ConfigureAwait(false))
             {
                 return Result.Success();
             }
 
-            // If file exists with plaintext content, do not blindly overwrite; still attempt explicit encryption set.
+            // If file exists with plaintext or 0-byte leftover content, do not blindly overwrite; still attempt explicit encryption set.
         }
         else
         {
@@ -330,6 +372,7 @@ public sealed class RcloneDaemonService(
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardInputEncoding = Utf8NoBom,
             WorkingDirectory = appPaths.DataRoot
         };
 
@@ -338,6 +381,11 @@ public sealed class RcloneDaemonService(
         startInfo.ArgumentList.Add("set");
         startInfo.ArgumentList.Add("--config");
         startInfo.ArgumentList.Add(configPath);
+
+        // Strip inherited rclone password env vars so rclone prompts cleanly over stdin
+        RcloneEncryptionPromptDriver.SanitizeEncryptionProcessEnvironment(
+            startInfo.Environment,
+            includeConfigPass: true);
 
         using var proc = new Process { StartInfo = startInfo };
         if (!proc.Start())
@@ -348,51 +396,64 @@ public sealed class RcloneDaemonService(
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
 
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-        var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
-
-        // Provide new password + confirmation via stdin (never CLI arguments)
-        await proc.StandardInput.WriteLineAsync(masterKey.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
-        await proc.StandardInput.WriteLineAsync(masterKey.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
-        await proc.StandardInput.FlushAsync(timeoutCts.Token).ConfigureAwait(false);
-        proc.StandardInput.Close();
-
+        RclonePromptExchangeResult exchange;
         try
         {
+            exchange = await RcloneEncryptionPromptDriver.ExchangeNewPasswordAsync(
+                proc.StandardInput,
+                proc.StandardOutput,
+                proc.StandardError,
+                masterKey,
+                timeoutCts.Token).ConfigureAwait(false);
+
             await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
-            return Result.Failure(SievraConstants.ErrorCodes.DaemonOffline, "Timed out encrypting rclone.conf on first run.");
+            var message = ct.IsCancellationRequested
+                ? "Cancelled encrypting rclone.conf on first run."
+                : "Timed out encrypting rclone.conf on first run.";
+            return Result.Failure(SievraConstants.ErrorCodes.DaemonOffline, message);
         }
-
-        _ = await stdoutTask.ConfigureAwait(false);
-        var stderr = await stderrTask.ConfigureAwait(false);
+        finally
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+                // Process may have already exited or been terminated above.
+            }
+        }
 
         if (proc.ExitCode != 0)
         {
+            var rawDiagnostic = !string.IsNullOrWhiteSpace(exchange.StandardError)
+                ? exchange.StandardError
+                : exchange.StandardOutput;
+            var sanitizedDiagnostic = RcloneEncryptionPromptDriver
+                .SanitizeDiagnosticOutput(rawDiagnostic, masterKey)
+                .Trim();
+
             return Result.Failure(
                 SievraConstants.ErrorCodes.DaemonOffline,
-                $"rclone config encryption set exited with code {proc.ExitCode}: {stderr.Trim()}");
+                $"rclone config encryption set exited with code {proc.ExitCode}: {sanitizedDiagnostic}");
         }
 
-        var header = await ReadFirstLineAsync(configPath, ct).ConfigureAwait(false);
-        if (string.IsNullOrEmpty(header) || !header.StartsWith(RcloneEncryptedHeader, StringComparison.Ordinal))
+        if (!await RcloneEncryptionPromptDriver.IsEncryptedConfigFileAsync(configPath, ct).ConfigureAwait(false))
         {
             return Result.Failure(
                 SievraConstants.ErrorCodes.DaemonOffline,
-                "rclone.conf encryption verification failed: expected RCLONE_ENCRYPT_V0: header.");
+                $"rclone.conf encryption verification failed: expected {RcloneEncryptionPromptDriver.EncryptedConfigHeader} header.");
         }
 
         logBuffer.Add(SievraConstants.LogLevels.Info, "Initialized DPAPI-protected encrypted rclone.conf (RCLONE_ENCRYPT_V0).");
         return Result.Success();
-    }
-
-    private static async Task<string?> ReadFirstLineAsync(string filePath, CancellationToken ct)
-    {
-        using var reader = new StreamReader(filePath, Encoding.UTF8);
-        return await reader.ReadLineAsync(ct).ConfigureAwait(false);
     }
 
     private static int AllocateFreeLocalPort()
@@ -404,33 +465,106 @@ public sealed class RcloneDaemonService(
         return port;
     }
 
-    private async Task<bool> WaitForDaemonReadyAsync(
+    public static string FormatStartupHealthCheckFailure(
+        string? failureDetail,
+        string? masterKey,
+        string? rcPass,
+        string? basicAuthHeader = null)
+    {
+        var sanitized = SanitizeRuntimeSecret(failureDetail, masterKey, rcPass, basicAuthHeader).Trim();
+        return string.IsNullOrEmpty(sanitized)
+            ? $"rclone rcd failed health check ({HealthCheckEndpoint}) during startup."
+            : $"rclone rcd failed health check ({HealthCheckEndpoint}) during startup: {sanitized}";
+    }
+
+    private static string SanitizeRuntimeSecret(
+        string? raw,
+        string? masterKey,
+        string? rcPass,
+        string? basicAuthHeader)
+    {
+        if (string.IsNullOrEmpty(raw))
+        {
+            return string.Empty;
+        }
+
+        var sanitized = RcloneEncryptionPromptDriver.SanitizeDiagnosticOutput(raw, masterKey);
+        if (!string.IsNullOrEmpty(rcPass))
+        {
+            sanitized = sanitized.Replace(rcPass, "[REDACTED]", StringComparison.Ordinal);
+        }
+
+        if (!string.IsNullOrEmpty(basicAuthHeader))
+        {
+            sanitized = sanitized.Replace(basicAuthHeader, "[REDACTED]", StringComparison.Ordinal);
+        }
+
+        return sanitized;
+    }
+
+    private async Task<(bool Ready, string? FailureDetail)> WaitForDaemonReadyAsync(
         string endpointUrl,
         string basicAuthHeader,
+        string masterKey,
+        string rcPass,
         Process proc,
+        StartupStderrCapture startupStderr,
         CancellationToken ct)
     {
         using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadlineCts.CancelAfter(TimeSpan.FromSeconds(10));
 
+        string? lastDetail = null;
+
         while (!deadlineCts.IsCancellationRequested)
         {
             if (proc.HasExited)
             {
-                return false;
+                return (false, BuildProcessExitedDetail(proc, startupStderr));
             }
 
             try
             {
-                using var resp = await PostSimpleAsync(endpointUrl, basicAuthHeader, "/core/noop", deadlineCts.Token).ConfigureAwait(false);
+                using var resp = await PostSimpleAsync(endpointUrl, basicAuthHeader, HealthCheckEndpoint, deadlineCts.Token).ConfigureAwait(false);
                 if (resp.IsSuccessStatusCode)
                 {
-                    return true;
+                    return (true, null);
                 }
+
+                var statusText = string.IsNullOrWhiteSpace(resp.ReasonPhrase)
+                    ? $"HTTP {(int)resp.StatusCode}"
+                    : $"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}";
+
+                string? bodySnippet = null;
+                try
+                {
+                    var rawBody = await resp.Content.ReadAsStringAsync(deadlineCts.Token).ConfigureAwait(false);
+                    var sanitizedBody = SanitizeRuntimeSecret(rawBody, masterKey, rcPass, basicAuthHeader).Trim();
+                    if (!string.IsNullOrEmpty(sanitizedBody))
+                    {
+                        sanitizedBody = sanitizedBody
+                            .Replace("\r", " ", StringComparison.Ordinal)
+                            .Replace("\n", " ", StringComparison.Ordinal);
+                        bodySnippet = sanitizedBody.Length <= MaxFailureBodySnippetLength
+                            ? sanitizedBody
+                            : sanitizedBody[..MaxFailureBodySnippetLength] + "...";
+                    }
+                }
+                catch
+                {
+                    // Ignore body read failures when building diagnostic detail.
+                }
+
+                lastDetail = bodySnippet is null ? statusText : $"{statusText} ({bodySnippet})";
             }
-            catch
+            catch (OperationCanceledException) when (deadlineCts.IsCancellationRequested)
             {
-                // Daemon still binding port; retry shortly.
+                break;
+            }
+            catch (Exception ex)
+            {
+                // Daemon still binding port; record latest error and retry shortly.
+                lastDetail = SanitizeRuntimeSecret(ex.Message, masterKey, rcPass, basicAuthHeader).Trim();
             }
 
             try
@@ -443,7 +577,61 @@ public sealed class RcloneDaemonService(
             }
         }
 
-        return false;
+        if (proc.HasExited)
+        {
+            return (false, BuildProcessExitedDetail(proc, startupStderr));
+        }
+
+        var detail = lastDetail ?? (ct.IsCancellationRequested ? "cancelled" : "timed out after 10s");
+        var stderr = startupStderr.LastLine;
+        if (!string.IsNullOrWhiteSpace(stderr)
+            && !detail.Contains(stderr, StringComparison.Ordinal))
+        {
+            detail = $"{detail}; stderr: {stderr}";
+        }
+
+        return (false, detail);
+    }
+
+    private static string BuildProcessExitedDetail(Process proc, StartupStderrCapture startupStderr)
+    {
+        int? exitCode = null;
+        try
+        {
+            proc.WaitForExit(200);
+            exitCode = proc.ExitCode;
+        }
+        catch
+        {
+            // Ignore if process exit code is unavailable.
+        }
+
+        var stderr = startupStderr.LastLine;
+        var codePart = exitCode.HasValue
+            ? $"process exited with code {exitCode.Value}"
+            : "process exited unexpectedly";
+        return string.IsNullOrWhiteSpace(stderr)
+            ? codePart
+            : $"{codePart} ({stderr})";
+    }
+
+    private sealed class StartupStderrCapture
+    {
+        private volatile bool _active = true;
+        private volatile string? _lastLine;
+
+        public bool IsActive => _active;
+        public string? LastLine => _lastLine;
+
+        public void Record(string sanitizedLine)
+        {
+            if (_active && !string.IsNullOrEmpty(sanitizedLine))
+            {
+                _lastLine = sanitizedLine;
+            }
+        }
+
+        public void Stop() => _active = false;
     }
 
     private async Task<string?> FetchRcloneVersionAsync(string endpointUrl, string basicAuthHeader, CancellationToken ct)
@@ -480,90 +668,122 @@ public sealed class RcloneDaemonService(
         var client = httpClientFactory.CreateClient("SievraRcloneWatchdog");
         using var req = new HttpRequestMessage(HttpMethod.Post, $"{endpointUrl}{path}");
         req.Headers.Authorization = new AuthenticationHeaderValue("Basic", basicAuthHeader);
-        req.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+        req.Content = RcloneRcClient.CreateJsonContent("{}");
         return await client.SendAsync(req, ct).ConfigureAwait(false);
     }
 
-    private void StartWatchdog()
+    private void StartWatchdog(bool cancelPrevious = true)
     {
-        _watchdogCts?.Cancel();
-        _watchdogCts?.Dispose();
-        _watchdogCts = new CancellationTokenSource();
-        var token = _watchdogCts.Token;
+        var previousCts = _watchdogCts;
+        if (cancelPrevious && previousCts is not null)
+        {
+            try { previousCts.Cancel(); } catch (ObjectDisposedException) { /* already disposed */ }
+        }
+
+        var cts = new CancellationTokenSource();
+        var token = cts.Token;
+        _watchdogCts = cts;
 
         _watchdogTask = Task.Run(async () =>
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
-            while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+            try
             {
-                if (_intentionalStop)
+                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+                while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
                 {
-                    break;
-                }
-
-                var healthy = false;
-                if (IsRunning && _endpointUrl is not null && _basicAuthHeaderValue is not null)
-                {
-                    try
+                    if (_intentionalStop || token.IsCancellationRequested)
                     {
-                        using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                        pingCts.CancelAfter(TimeSpan.FromSeconds(4));
-                        using var resp = await PostSimpleAsync(_endpointUrl, _basicAuthHeaderValue, "/core/noop", pingCts.Token).ConfigureAwait(false);
-                        healthy = resp.IsSuccessStatusCode;
-                    }
-                    catch
-                    {
-                        healthy = false;
-                    }
-                }
-
-                if (!healthy && !_intentionalStop)
-                {
-                    logBuffer.Add(SievraConstants.LogLevels.Warn, "rclone rcd health check failed; attempting automatic restart...");
-                    await CleanupProcessOnCrashAsync().ConfigureAwait(false);
-                    await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
-                    var restart = await StartAsync(token).ConfigureAwait(false);
-                    if (restart.IsFailure)
-                    {
-                        logBuffer.Add(SievraConstants.LogLevels.Error, $"Automatic sidecar restart failed: {restart.Error!.Message}");
+                        break;
                     }
 
-                    break; // New StartAsync launches a fresh watchdog
+                    var healthy = false;
+                    if (IsRunning && _endpointUrl is not null && _basicAuthHeaderValue is not null)
+                    {
+                        try
+                        {
+                            using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                            pingCts.CancelAfter(TimeSpan.FromSeconds(4));
+                            using var resp = await PostSimpleAsync(_endpointUrl, _basicAuthHeaderValue, HealthCheckEndpoint, pingCts.Token).ConfigureAwait(false);
+                            healthy = resp.IsSuccessStatusCode;
+                        }
+                        catch
+                        {
+                            healthy = false;
+                        }
+                    }
+
+                    if (!healthy && !_intentionalStop && !token.IsCancellationRequested)
+                    {
+                        logBuffer.Add(SievraConstants.LogLevels.Warn, "rclone rcd health check failed; attempting automatic restart...");
+                        await CleanupProcessOnCrashAsync(token).ConfigureAwait(false);
+                        await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+                        if (_intentionalStop || token.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
+                        var restart = await StartInternalAsync(token, isAutoRestart: true).ConfigureAwait(false);
+                        if (restart.IsFailure)
+                        {
+                            logBuffer.Add(SievraConstants.LogLevels.Error, $"Automatic sidecar restart failed: {restart.Error!.Message}");
+                        }
+
+                        break; // New StartInternalAsync launched a fresh watchdog (or aborted on shutdown)
+                    }
                 }
             }
-        }, token);
+            catch (OperationCanceledException)
+            {
+                // Expected on shutdown or watchdog replacement.
+            }
+            catch (ObjectDisposedException) when (_intentionalStop)
+            {
+                // Expected if sync Dispose() ran concurrently during shutdown.
+            }
+            finally
+            {
+                cts.Dispose();
+            }
+        }, CancellationToken.None);
     }
 
     private async Task StopWatchdogAsync()
     {
-        if (_watchdogCts is null)
+        var cts = _watchdogCts;
+        var task = _watchdogTask;
+        _watchdogCts = null;
+        _watchdogTask = null;
+
+        if (cts is null)
         {
             return;
         }
 
         try
         {
-            await _watchdogCts.CancelAsync().ConfigureAwait(false);
-            if (_watchdogTask is not null)
+            await cts.CancelAsync().ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Watchdog already exited and disposed its CTS.
+        }
+
+        if (task is not null)
+        {
+            try
             {
-                await _watchdogTask.ConfigureAwait(false);
+                await task.ConfigureAwait(false);
             }
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected on shutdown.
-        }
-        finally
-        {
-            _watchdogCts.Dispose();
-            _watchdogCts = null;
-            _watchdogTask = null;
+            catch (OperationCanceledException)
+            {
+                // Expected on shutdown.
+            }
         }
     }
 
-    private async Task CleanupProcessOnCrashAsync()
+    private async Task CleanupProcessOnCrashAsync(CancellationToken ct)
     {
-        await _lifecycleLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             await CleanupProcessInternalAsync().ConfigureAwait(false);

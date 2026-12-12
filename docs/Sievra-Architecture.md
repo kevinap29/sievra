@@ -291,7 +291,7 @@ Responsible for:
    - Explicit first-run `rclone.conf` encryption bootstrap (`rclone config encryption set`).
 3. **Sidecar `rclone rcd` Manager & Job Object:**
    - Runs isolated `tools/rclone/rclone.exe` on a dynamic free port (`127.0.0.1:<free-port>`) with random per-session HTTP Basic Auth.
-   - `/core/noop` health watchdog + clean shutdown via `Window.Destroying` & Windows Job Object.
+   - `/rc/noopauth` authenticated health watchdog + clean shutdown via `Window.Destroying` & Windows Job Object.
 4. **Filter Compiler Engine (`.gitignore` → `rclone filters-file`):**
    - Accurate conversion reordering negations (`!`) to match `rclone`'s *first-match-wins* semantics, plus SHA-256 hashing.
 5. **Disk Explorer Service, `FileSystemWatcher` + Debounce, `Channel<SyncRequest>` Worker & Periodic Sync Scheduler.**
@@ -397,29 +397,34 @@ public sealed class SyncLog
 
 #### 4) Credential Security (`rclone.conf` + Windows DPAPI) & `rclone rcd`
 1. **Master Key Generation & Storage:** On first run, generate a 32-byte random base64 master password, encrypt it with `ProtectedData.Protect(bytes, entropy, DataProtectionScope.CurrentUser)` (`[SupportedOSPlatform("windows")]`), and store it at `%LocalAppData%\Sievra\master.key`.
-2. **Explicit `rclone.conf` Encryption Bootstrap:** Because passing `RCLONE_CONFIG_PASS` on an empty/new config file does **not** automatically encrypt it, Sievra creates a 0-byte BOM-free file and runs `rclone config encryption set` (passing the password via environment/stdin, never CLI arguments) so `rclone.conf` immediately begins with the `RCLONE_ENCRYPT_V0:` header.
+2. **Explicit `rclone.conf` Encryption Bootstrap (Prompt-Synchronized Stdin):** Because passing `RCLONE_CONFIG_PASS` on an empty/new config file does **not** automatically encrypt it — and because `rclone`'s non-TTY `ReadLine()` creates a fresh 4 KiB `bufio.NewReader(os.Stdin)` per prompt (meaning eagerly dumping 2 password lines causes prompt #2 to hit `EOF`) — Sievra creates a 0-byte BOM-free file and runs `rclone config encryption set --config "{RcloneConfigPath}"` driven by `RcloneEncryptionPromptDriver`:
+   - Strips inherited `RCLONE_CONFIG_PASS`, `RCLONE_PASSWORD_COMMAND`, `RCLONE_CONFIG_PASS_FILE`, and `RCLONE_PASSWORD_CHANGE` case-insensitively (`SanitizeEncryptionProcessEnvironment(includeConfigPass: true)`).
+   - Uses UTF-8 no-BOM redirected `StandardInput` and concurrently drains both `StandardOutput` and `StandardError` via chunk-based `ReadAsync` (never `ReadLineAsync`, as `password:` has no trailing newline), matching `password:` strictly at line start (preventing false triggers on banners ending in `password:` such as `Enter NEW configuration password:`).
+   - Writes `masterKey + "\n"` after prompt #1, waits for prompt #2 (`Confirm NEW password:\npassword:`), writes `masterKey + "\n"` + closes stdin, redacts diagnostic output (`SanitizeDiagnosticOutput` + `DaemonLogBuffer.ScrubSecrets`), and kills the entire process tree on timeout/cancellation/error.
+   - Verifies encryption (`IsEncryptedConfigFileAsync`) by skipping bounded leading blank/comment lines (`#` / `;`, since `rclone` writes `# Encrypted rclone configuration File` + blank line before `RCLONE_ENCRYPT_V0:`) and checking that the **first** non-blank, non-comment line starts with `RCLONE_ENCRYPT_V0:` (preventing plaintext INI configs from spoofing encryption).
 3. **Authenticated Dynamic-Port `rclone rcd`:**
    - Allocate a free local TCP port on `127.0.0.1` (`TcpListener(IPAddress.Loopback, 0)`).
    - Generate random per-session `rcUser` & `rcPass`.
-   - Launch `rclone rcd --rc-addr 127.0.0.1:{port} --config "{RcloneConfigPath}"` with environment variables:
+   - Launch `rclone rcd --rc-addr 127.0.0.1:{port} --config "{RcloneConfigPath}"` after stripping inherited override variables (`RCLONE_PASSWORD_COMMAND`, `RCLONE_CONFIG_PASS_FILE`, `RCLONE_PASSWORD_CHANGE` via `SanitizeEncryptionProcessEnvironment(includeConfigPass: false)`) and setting environment variables:
      - `RCLONE_CONFIG_PASS` = DPAPI-decrypted master password
      - `RCLONE_RC_USER` = `rcUser`
      - `RCLONE_RC_PASS` = `rcPass`
    - **Never** use `--rc-no-auth` or pass secrets via command-line arguments.
+   - All RC HTTP clients (`RcloneRcClient` and `"SievraRcloneWatchdog"`) configure `SocketsHttpHandler { UseProxy = false }` (bypassing system/VPN proxies for `127.0.0.1`) and send UTF-8 no-BOM `ByteArrayContent` with exact `Content-Type: application/json` (omitting `; charset=utf-8` so `rclone`'s RC server never skips JSON body decoding).
 4. **Lifecycle & Watchdog:**
    - Bind the `rclone.exe` process handle to a **Windows Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so the sidecar terminates automatically if `Sievra.App` crashes.
    - Perform graceful shutdown on `Window.Destroying` (`POST /core/quit` followed by graceful wait).
-   - Run a periodic background health check (`POST /core/noop`) to auto-restart the sidecar if it exits unexpectedly.
+   - Run a periodic background authenticated health check (`POST /rc/noopauth`) with deadlock-free cancellation (`StartInternalAsync` / `CleanupProcessOnCrashAsync` respecting watchdog token) to auto-restart the sidecar if it exits unexpectedly.
 
 #### 5) `rclone rcd` Endpoint Mapping (`_async: true` Mandatory for Sync)
 
 | Operation | `rclone rcd` Endpoint | Payload & Notes |
 | :--- | :--- | :--- |
-| **2-Way Bisync** | `POST /sync/bisync` | `path1`, `path2`, `filtersFile`, `workdir`, `resilient: true`, `recover: true`, `conflictResolve`, `resync` (only when explicitly confirmed via `ForceResync`), `resyncMode`, `checkAccess` (for USB), **`_async: true`**, **`_group: "job/{pairId}"`** |
-| **1-Way Upload (Additive)** | `POST /sync/copy` | `srcFs: localPath`, `dstFs: remoteFull`, `_filter: { FilterFrom: [filtersFile] }`, **`_async: true`**, **`_group`** (never deletes remote files) |
-| **1-Way Upload (Mirror)** | `POST /sync/sync` | `srcFs: localPath`, `dstFs: remoteFull`, `_filter: { FilterFrom: [filtersFile] }`, **`_async: true`**, **`_group`** (deletes remote files removed locally) |
+| **2-Way Bisync** | `POST /sync/bisync` | `path1`, `path2`, `filtersFile`, `workdir`, `resilient: true`, `recover: true`, `conflictResolve`, `resync` (only when explicitly confirmed via `ForceResync`), `resyncMode`, `checkAccess` (`true` for Local/USB only when `RCLONE_TEST` exists on both sides; plus drive root mount check before sync), **`_async: true`**, **`_group: "job/{pairId}/{runId}"`** |
+| **1-Way Upload (Additive)** | `POST /sync/copy` | `srcFs: localPath`, `dstFs: remoteFull`, `_filter: { FilterFrom: [filtersFile] }`, **`_async: true`**, **`_group: "job/{pairId}/{runId}"`** (never deletes remote files) |
+| **1-Way Upload (Mirror)** | `POST /sync/sync` | `srcFs: localPath`, `dstFs: remoteFull`, `_filter: { FilterFrom: [filtersFile] }`, **`_async: true`**, **`_group: "job/{pairId}/{runId}"`** (deletes remote files removed locally) |
 | **1-Way Download (Copy/Mirror)** | `POST /sync/copy` or `/sync/sync` | Reversed `srcFs: remoteFull`, `dstFs: localPath` |
-| **Status & Progress Polling** | `POST /job/status` & `POST /core/stats` | Polls every 500–1000 ms with `{"jobid": id}` and `{"group": "job/{pairId}"}` for speed, percentage, and active file |
+| **Status & Progress Polling** | `POST /job/status` & `POST /core/stats` | Polls every 500–1000 ms with `{"jobid": id}` and `{"group": "job/{pairId}/{runId}"}` (per-run unique group avoids cross-run stats accumulation) for speed, percentage, and active file |
 | **Cancel Sync** | `POST /job/stop` | `{"jobid": id}` to cleanly cancel an active transfer |
 | **Create / Delete Remote** | `POST /config/create` & `/config/delete` | Includes `opt: { obscure: true }` for SMB/SFTP/WebDAV passwords; Google Drive spawns cancellable `rclone authorize "drive"` with `CancellationToken` + timeout |
 | **Test & Quota** | `POST /operations/about` | Falls back gracefully to `POST /operations/fsinfo` on backends without About support (e.g., S3/R2) and sets `SupportsQuota = false` |
@@ -427,21 +432,20 @@ public sealed class SyncLog
 
 #### 6) `.gitignore` → `rclone filters-file` Compiler Specification
 
-Because **`.gitignore` is *last-match-wins*** whereas **`rclone --filters-file` is *first-match-wins***, naive top-to-bottom conversion breaks negation rules (`!keep.env`). The compiler enforces these rules (covered by xUnit tests in `Sievra.Tests`):
+Because **`.gitignore` is *last-match-wins*** whereas **`rclone --filters-file` is *first-match-wins*** — and because `rclone`'s `fs/filter/glob.go` anchors unanchored patterns with `(^|/)` while compiling `**/` into `.*/` (mandatory leading `/`, which misses root paths!) — the compiler enforces real `rclone` parity (covered by xUnit tests in `Sievra.Tests`):
 
-1. **Normalization & Sanitization:** Trim whitespace, skip blank lines & `#` comments, enforce forward slashes (`/`), strip invalid inline comments, and enforce a 250ms Regex timeout against malformed custom patterns.
-2. **Pattern Syntax Conversion:**
-   - Leading `/` (root-anchored): `/build/` → `/build/`, `/secret.txt` → `/secret.txt`.
-   - Trailing `/` (directory at any depth): `node_modules/` → `**/node_modules/` (`rclone` does not require a trailing `/**` on directories).
-   - Patterns without `/` (matching files or directories at any depth, including extensionless files such as `Makefile`, `LICENSE`, `.env`): `*.tmp` → `*.tmp`; `Makefile` → `**/Makefile` (never `- Makefile/**`).
-   - Patterns with an interior `/` (`src/temp/*.log`): root-anchored `/src/temp/*.log`.
-3. ***First-Match-Wins* Precedence (Hoisting `!` Negations):**
-   - Evaluate rules in order and hoist `!pattern` negations into `+ <converted>` ahead of conflicting `- <converted>` excludes.
+1. **Normalization & Sanitization:** Trim whitespace, skip blank lines & `#` comments, enforce forward slashes (`/`), strip leading `**/` (never prepending `**/`), cap interior `/**/` expansions (max 16), and enforce a 250ms Regex timeout against malformed custom patterns.
+2. **Pattern Syntax Conversion (Real `rclone` `glob.go` Parity):**
+   - Trailing `/` (directory-only at any depth or anchored): `node_modules/` → `node_modules/**`, `/build/` → `/build/**`, `src/dist/` → `/src/dist/**`, `!src/` → `+ src/**` (`/**` works for both `-` excludes and `+` includes).
+   - Patterns without trailing `/` (e.g., `node_modules`, `.next`, `.svelte-kit`, `/dist`, `src/generated`, `Makefile`, `*.env`): emit **both** the file match (`- Makefile`, `- node_modules`, `- /dist`) **and** the companion directory-contents rule (`- Makefile/**`, `- node_modules/**`, `- /dist/**`, except bare `*`/`**`) so both files and directories match per `.gitignore` spec (while `ConvertLine("Makefile")` previews primary `- Makefile`).
+   - Nested ignore files (`.gitignore`, `.dockerignore`, etc. in subdirectories, discovered via bounded BFS skipping `.git`/`node_modules`/`bin`/`obj`/`.vs`/`.venv`/`__pycache__` and symlinks, max depth 8, max 64 files): scoped strictly under `/{relDir}/...` (direct for anchored rules; direct + `/{relDir}/**/...` for unanchored rules).
+   - Windows NTFS case-insensitivity: sync payloads include `"_filter": { "IgnoreCase": true }` (alongside `FilterFrom` on `/sync/copy` & `/sync/sync`, and alongside `filtersFile` on `/sync/bisync`).
+3. ***First-Match-Wins* Precedence (Reverse Order per Source):**
+   - Within each source, rules are emitted in **reverse declaration order** (exact inverse of `.gitignore` last-match-wins: `!keep.env` after `*.env` yields `+ keep.env` before `- *.env`, while `*.log` after `!keep.log` keeps `keep.log` ignored).
    - Section ordering in `filters-{SyncPairId}.txt`:
-     1. `# --- Explicit Includes (+) ---` (`!` negations from Custom Rules & active ignore files)
-     2. `# --- Custom Excludes (-) ---`
-     3. `# --- Dev Presets (-) ---`
-     4. `# --- Auto-Imported Excludes (-) ---` (`.gitignore`, `.dockerignore`, etc.)
+     1. `# --- Custom Rules ---` (highest priority; overrides Presets & Auto-Imported)
+     2. `# --- Dev Presets (-) ---`
+     3. `# --- Auto-Imported Ignore Files ---` (deepest nested directory first → root `.gitignore` last)
 4. **Hash Change Detection:** Compute the **SHA-256** hash of the compiled `filters-{SyncPairId}.txt`. Compare against `SyncPair.SavedFilterHash`; on mismatch, set `RequiresResync = true` and surface the `--resync` confirmation banner (never silently auto-promoting background syncs to `--resync`).
 
 ---

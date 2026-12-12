@@ -27,15 +27,35 @@ jobs:
   package-windows:
     name: Build & Package Windows (win-x64)
     runs-on: windows-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.nuget\packages" -ErrorAction Stop
+            Write-Host "Added Windows Defender exclusions for workspace and NuGet cache."
+          }
+          catch {
+            Write-Warning "Could not add Windows Defender exclusions (continuing anyway): $($_.Exception.Message)"
+          }
+
       - name: Setup .NET SDK from global.json
         uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
 
       - name: Install .NET MAUI Windows workload
         shell: pwsh
@@ -53,7 +73,11 @@ jobs:
         shell: pwsh
         run: |
           npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE." }
+          npm audit --audit-level=high
+          if ($LASTEXITCODE -ne 0) { throw "npm audit detected High/Critical vulnerabilities (exit code $LASTEXITCODE)." }
           npm run build
+          if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE." }
 
       - name: Resolve and validate release SemVer
         env:
@@ -77,13 +101,112 @@ jobs:
           Write-Host "Resolved release version: $version"
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      - name: Cache pinned rclone.exe
+        uses: actions/cache@v4
+        with:
+          path: src/Sievra.App/tools/rclone/rclone.exe
+          key: rclone-win-x64-${{ hashFiles('scripts/fetch-rclone.ps1') }}
+
       - name: Fetch and verify pinned rclone.exe
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-rclone.ps1
 
-      - name: Run unit tests (Release)
+      - name: Restore & Run unit tests (Release)
         shell: pwsh
-        run: dotnet test tests/Sievra.Tests/Sievra.Tests.csproj -c Release
+        run: |
+          dotnet restore tests/Sievra.Tests/Sievra.Tests.csproj
+          if ($LASTEXITCODE -ne 0) { throw "dotnet restore for Sievra.Tests failed with exit code $LASTEXITCODE." }
+          dotnet test tests/Sievra.Tests/Sievra.Tests.csproj -c Release --no-restore
+          if ($LASTEXITCODE -ne 0) { throw "dotnet test failed with exit code $LASTEXITCODE." }
+
+      - name: Restore Sievra.App (win-x64)
+        shell: pwsh
+        run: |
+          dotnet restore src/Sievra.App/Sievra.App.csproj -r win-x64
+          if ($LASTEXITCODE -ne 0) { throw "dotnet restore for Sievra.App failed with exit code $LASTEXITCODE." }
+
+      - name: Audit NuGet dependencies (High/Critical gate)
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $projectsToAudit = @(
+            'src/Sievra.App/Sievra.App.csproj',
+            'tests/Sievra.Tests/Sievra.Tests.csproj'
+          )
+          $blockingFindings = [System.Collections.Generic.List[string]]::new()
+
+          foreach ($proj in $projectsToAudit) {
+            Write-Host "Auditing NuGet packages for $proj ..." -ForegroundColor Cyan
+            $rawJson = dotnet list $proj package --vulnerable --include-transitive --format json | Out-String
+            if ($LASTEXITCODE -ne 0) {
+              throw "dotnet list package --vulnerable failed for '$proj' with exit code $LASTEXITCODE."
+            }
+
+            $report = $rawJson | ConvertFrom-Json
+            if ($null -ne $report.PSObject.Properties['problems'] -and $null -ne $report.problems) {
+              foreach ($problem in $report.problems) {
+                $level = if ($null -ne $problem.PSObject.Properties['level']) { [string]$problem.level } else { 'info' }
+                $text = if ($null -ne $problem.PSObject.Properties['text']) { [string]$problem.text } else { '' }
+                if ($level -ieq 'error') {
+                  throw "NuGet audit problem in '$proj': $text"
+                }
+                Write-Warning "NuGet audit ($proj) [$level]: $text"
+              }
+            }
+
+            if ($null -eq $report.PSObject.Properties['projects'] -or $null -eq $report.projects) {
+              continue
+            }
+
+            foreach ($projectEntry in $report.projects) {
+              if ($null -eq $projectEntry.PSObject.Properties['frameworks'] -or $null -eq $projectEntry.frameworks) {
+                continue
+              }
+
+              foreach ($fw in $projectEntry.frameworks) {
+                $fwName = if ($null -ne $fw.PSObject.Properties['framework']) { [string]$fw.framework } else { 'unknown' }
+                $packages = @()
+                if ($null -ne $fw.PSObject.Properties['topLevelPackages'] -and $null -ne $fw.topLevelPackages) {
+                  $packages += @($fw.topLevelPackages | ForEach-Object { [PSCustomObject]@{ Kind = 'top-level'; Pkg = $_ } })
+                }
+                if ($null -ne $fw.PSObject.Properties['transitivePackages'] -and $null -ne $fw.transitivePackages) {
+                  $packages += @($fw.transitivePackages | ForEach-Object { [PSCustomObject]@{ Kind = 'transitive'; Pkg = $_ } })
+                }
+
+                foreach ($entry in $packages) {
+                  $pkg = $entry.Pkg
+                  if ($null -eq $pkg.PSObject.Properties['vulnerabilities'] -or $null -eq $pkg.vulnerabilities) {
+                    continue
+                  }
+
+                  $pkgId = if ($null -ne $pkg.PSObject.Properties['id']) { [string]$pkg.id } else { 'unknown' }
+                  $pkgVer = if ($null -ne $pkg.PSObject.Properties['resolvedVersion']) { [string]$pkg.resolvedVersion } else { 'unknown' }
+
+                  foreach ($vuln in $pkg.vulnerabilities) {
+                    $severity = if ($null -ne $vuln.PSObject.Properties['severity']) { [string]$vuln.severity } else { 'Unknown' }
+                    $advisoryUrl = if ($null -ne $vuln.PSObject.Properties['advisoryurl']) { [string]$vuln.advisoryurl } else { '' }
+                    $summary = "[$severity] $proj ($fwName, $($entry.Kind)): $pkgId $pkgVer -> $advisoryUrl"
+
+                    if ($severity -ieq 'High' -or $severity -ieq 'Critical') {
+                      Write-Host $summary -ForegroundColor Red
+                      $blockingFindings.Add($summary)
+                    }
+                    else {
+                      Write-Warning $summary
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          if ($blockingFindings.Count -gt 0) {
+            throw ("NuGet vulnerability gate failed with $($blockingFindings.Count) High/Critical finding(s):`n" + ($blockingFindings -join "`n"))
+          }
+
+          Write-Host "NuGet vulnerability audit passed: 0 High/Critical advisories found." -ForegroundColor Green
 
       - name: Publish Sievra.App (win-x64 self-contained)
         env:
@@ -99,11 +222,14 @@ jobs:
             -f net10.0-windows10.0.19041.0 `
             -r win-x64 `
             --self-contained true `
+            --no-restore `
+            -p:PublishReadyToRun=false `
             -p:Version="$env:VERSION" `
             -p:ApplicationDisplayVersion="$env:VERSION" `
             -p:SievraUpdateFeedUrl="$env:REPO_URL" `
             -p:AutoFetchRclone=true `
             -o artifacts/publish
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE." }
 
           Copy-Item -LiteralPath 'THIRD-PARTY-NOTICES.txt' -Destination 'artifacts/publish/THIRD-PARTY-NOTICES.txt' -Force
 
@@ -117,10 +243,20 @@ jobs:
             }
           }
 
+      - name: Cache Velopack CLI (vpk)
+        uses: actions/cache@v4
+        with:
+          path: ~/.dotnet/tools
+          key: vpk-win-x64-0.0.1298
+
       - name: Install Velopack CLI (vpk)
         shell: pwsh
         run: |
-          dotnet tool install -g vpk
+          $vpkExe = Join-Path $env:USERPROFILE '.dotnet\tools\vpk.exe'
+          if (-not (Test-Path -LiteralPath $vpkExe)) {
+            dotnet tool install -g vpk --version 0.0.1298
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install Velopack CLI (vpk 0.0.1298) with exit code $LASTEXITCODE." }
+          }
           "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Download previous GitHub release for delta packages

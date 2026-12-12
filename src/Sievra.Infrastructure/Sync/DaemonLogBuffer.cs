@@ -81,8 +81,13 @@ public sealed partial class DaemonLogBuffer(ISystemClock clock) : IDaemonLogBuff
         _ => SievraConstants.LogLevels.Info
     };
 
-    private static string ScrubSecrets(string input)
+    public static string ScrubSecrets(string input)
     {
+        if (string.IsNullOrEmpty(input))
+        {
+            return input ?? string.Empty;
+        }
+
         var scrubbed = JsonSecretRegex().Replace(input, "\"$1\":\"[REDACTED]\"");
         scrubbed = EnvOrAuthSecretRegex().Replace(scrubbed, "$1=[REDACTED]");
         return scrubbed;
@@ -91,6 +96,6 @@ public sealed partial class DaemonLogBuffer(ISystemClock clock) : IDaemonLogBuff
     [GeneratedRegex("\"(access_token|refresh_token|client_secret|pass|password|token)\"\\s*:\\s*\"[^\"]*\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex JsonSecretRegex();
 
-    [GeneratedRegex("(RCLONE_CONFIG_PASS|RCLONE_RC_PASS|RCLONE_DRIVE_CLIENT_SECRET|Authorization)\\s*[=:]\\s*\\S+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("(RCLONE_CONFIG_PASS|RCLONE_RC_PASS|RCLONE_DRIVE_CLIENT_SECRET|Authorization)\\s*[=:]\\s*(?:(?:Basic|Bearer)[ \\t]+)?\\S+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex EnvOrAuthSecretRegex();
 }

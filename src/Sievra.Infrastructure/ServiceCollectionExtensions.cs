@@ -36,11 +36,17 @@ public static class ServiceCollectionExtensions
         services.AddHttpClient("SievraRcloneWatchdog", client =>
         {
             client.Timeout = TimeSpan.FromSeconds(10);
+        }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            UseProxy = false
         });
 
         services.AddHttpClient<IRcloneRcClient, RcloneRcClient>(client =>
         {
             client.Timeout = TimeSpan.FromSeconds(30);
+        }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            UseProxy = false
         });
 
         return services;

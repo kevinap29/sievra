@@ -26,7 +26,7 @@ public sealed class GetSyncPairsHandler(
             .ConfigureAwait(false);
 
         IReadOnlyList<SyncPairDto> dtos = pairs
-            .Select(p => SyncPairMappingHelpers.ToDto(p, filterCompiler))
+            .Select(p => SyncPairMappingHelpers.ToDto(p, filterCompiler, useCache: true))
             .ToList();
 
         return Result<IReadOnlyList<SyncPairDto>>.Success(dtos);

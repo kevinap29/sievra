@@ -78,6 +78,7 @@ public sealed class UpdateIgnoreRulesHandler(
             });
         }
 
+        filterCompiler.InvalidatePathCache(pair.LocalPath);
         var (compiled, snapshot) = SyncPairMappingHelpers.BuildFilterSnapshot(pair, filterCompiler);
         await filterCompiler.WriteFilterFileAtomicallyAsync(pair.Id, compiled.FilterText, ct).ConfigureAwait(false);
 

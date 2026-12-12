@@ -55,7 +55,7 @@ public sealed class GetDirectoryContentsHandler(
                 .Select(r => r.Pattern)
                 .ToList();
 
-            var compiled = filterCompiler.Compile(
+            var compiled = filterCompiler.CompileCached(
                 matchingPair.LocalPath,
                 matchingPair.AutoWatchIgnoreFiles,
                 enabledTypes,

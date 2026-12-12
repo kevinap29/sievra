@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -35,6 +36,15 @@ public interface IGitignoreToRcloneCompiler
         IReadOnlyCollection<string> enabledPresets,
         IReadOnlyCollection<string> customRules);
 
+    CompiledFilterDocument CompileCached(
+        string localPath,
+        bool autoWatchIgnoreFiles,
+        IReadOnlyCollection<string> enabledIgnoreTypes,
+        IReadOnlyCollection<string> enabledPresets,
+        IReadOnlyCollection<string> customRules);
+
+    void InvalidatePathCache(string localPath);
+
     CompiledFilterDocument CompileFromRawSources(
         IReadOnlyList<(string SourceName, bool IsTypeEnabled, IReadOnlyList<string> RawLines)> autoFiles,
         bool autoWatchIgnoreFiles,
@@ -61,20 +71,40 @@ public sealed class GitignoreToRcloneCompiler(AppPaths appPaths) : IGitignoreToR
     private const int MaxScanDepth = 8;
     private const int MaxDiscoveredIgnoreFiles = 64;
     private const int MaxInteriorDoubleStarExpansions = 16;
+    private const int MaxCompiledPatternCacheEntries = 4096;
+    private const int MaxCompilationCacheEntries = 128;
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly TimeSpan RegexMatchTimeout = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan CompilationCacheTtl = TimeSpan.FromSeconds(5);
 
-    private static readonly HashSet<string> SkippedScanDirectories = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".git",
-        "node_modules",
-        "bin",
-        "obj",
-        ".vs",
-        ".venv",
-        "__pycache__"
-    };
+    public static IReadOnlySet<string> DefaultSkippedScanDirectories { get; } =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".git",
+            "node_modules",
+            "bin",
+            "obj",
+            ".vs",
+            ".venv",
+            "venv",
+            "__pycache__",
+            "target",
+            "vendor",
+            ".next",
+            ".nuxt",
+            ".svelte-kit",
+            ".gradle",
+            ".idea",
+            ".turbo",
+            ".cache"
+        };
+
+    private static readonly ConcurrentDictionary<string, CompiledPatternMatcher> CompiledPatternCache =
+        new(StringComparer.Ordinal);
+
+    private readonly ConcurrentDictionary<string, CachedCompilationEntry> _compilationCache =
+        new(StringComparer.Ordinal);
 
     public ConvertedRuleDto? ConvertLine(string rawLine)
         => ConvertLineCore(rawLine, nestedScopeDir: null, allowExplicitRcloneSyntax: true);
@@ -90,7 +120,7 @@ public sealed class GitignoreToRcloneCompiler(AppPaths appPaths) : IGitignoreToR
         }
 
         var detected = new List<DetectedIgnoreFileDto>(discovered.Count);
-        foreach (var (relativePath, ignoreFileName, rawLines) in discovered)
+        foreach (var (relativePath, _, ignoreFileName, rawLines, _, _) in discovered)
         {
             var isEnabled = enabledTypes is null || enabledTypes.Contains(ignoreFileName);
             var scopeDir = ExtractNestedScopeDir(relativePath);
@@ -111,13 +141,71 @@ public sealed class GitignoreToRcloneCompiler(AppPaths appPaths) : IGitignoreToR
         var enabledSet = new HashSet<string>(enabledIgnoreTypes, StringComparer.OrdinalIgnoreCase);
         var discovered = DiscoverIgnoreFiles(localPath);
         var autoSources = new List<(string SourceName, bool IsTypeEnabled, IReadOnlyList<string> RawLines)>(discovered.Count);
+        var stamps = new List<IgnoreFileStamp>(discovered.Count);
 
-        foreach (var (relativePath, ignoreFileName, rawLines) in discovered)
+        foreach (var (relativePath, fullPath, ignoreFileName, rawLines, length, lastWriteTicks) in discovered)
         {
             autoSources.Add((relativePath, enabledSet.Contains(ignoreFileName), rawLines));
+            stamps.Add(new IgnoreFileStamp(fullPath, length, lastWriteTicks));
         }
 
-        return CompileFromRawSources(autoSources, autoWatchIgnoreFiles, enabledPresets, customRules);
+        var compiled = CompileFromRawSources(autoSources, autoWatchIgnoreFiles, enabledPresets, customRules);
+
+        if (!string.IsNullOrWhiteSpace(localPath))
+        {
+            var normalizedLocalPath = NormalizeCacheLocalPath(localPath);
+            var cacheKey = BuildCacheKey(normalizedLocalPath, autoWatchIgnoreFiles, enabledIgnoreTypes, enabledPresets, customRules);
+            StoreCacheEntry(
+                cacheKey,
+                new CachedCompilationEntry(
+                    normalizedLocalPath,
+                    compiled,
+                    DateTime.UtcNow,
+                    TryGetDirectoryLastWriteTicks(normalizedLocalPath),
+                    stamps));
+        }
+
+        return compiled;
+    }
+
+    public CompiledFilterDocument CompileCached(
+        string localPath,
+        bool autoWatchIgnoreFiles,
+        IReadOnlyCollection<string> enabledIgnoreTypes,
+        IReadOnlyCollection<string> enabledPresets,
+        IReadOnlyCollection<string> customRules)
+    {
+        if (string.IsNullOrWhiteSpace(localPath))
+        {
+            return Compile(localPath, autoWatchIgnoreFiles, enabledIgnoreTypes, enabledPresets, customRules);
+        }
+
+        var normalizedLocalPath = NormalizeCacheLocalPath(localPath);
+        var cacheKey = BuildCacheKey(normalizedLocalPath, autoWatchIgnoreFiles, enabledIgnoreTypes, enabledPresets, customRules);
+
+        if (_compilationCache.TryGetValue(cacheKey, out var cached) && IsCacheEntryValid(cached))
+        {
+            return cached.Document;
+        }
+
+        return Compile(localPath, autoWatchIgnoreFiles, enabledIgnoreTypes, enabledPresets, customRules);
+    }
+
+    public void InvalidatePathCache(string localPath)
+    {
+        if (string.IsNullOrWhiteSpace(localPath))
+        {
+            return;
+        }
+
+        var normalizedLocalPath = NormalizeCacheLocalPath(localPath);
+        foreach (var kvp in _compilationCache)
+        {
+            if (string.Equals(kvp.Value.NormalizedLocalPath, normalizedLocalPath, StringComparison.OrdinalIgnoreCase))
+            {
+                _compilationCache.TryRemove(kvp.Key, out _);
+            }
+        }
     }
 
     public CompiledFilterDocument CompileFromRawSources(
@@ -282,9 +370,117 @@ public sealed class GitignoreToRcloneCompiler(AppPaths appPaths) : IGitignoreToR
         }
     }
 
-    private static List<(string RelativePath, string IgnoreFileName, IReadOnlyList<string> RawLines)> DiscoverIgnoreFiles(string localPath)
+    private void StoreCacheEntry(string cacheKey, CachedCompilationEntry entry)
     {
-        var discovered = new List<(string RelativePath, string IgnoreFileName, IReadOnlyList<string> RawLines)>();
+        if (_compilationCache.Count >= MaxCompilationCacheEntries && !_compilationCache.ContainsKey(cacheKey))
+        {
+            _compilationCache.Clear();
+        }
+
+        _compilationCache[cacheKey] = entry;
+    }
+
+    private static bool IsCacheEntryValid(CachedCompilationEntry entry)
+    {
+        if (DateTime.UtcNow - entry.CachedAtUtc > CompilationCacheTtl)
+        {
+            return false;
+        }
+
+        if (TryGetDirectoryLastWriteTicks(entry.NormalizedLocalPath) != entry.RootDirLastWriteUtcTicks)
+        {
+            return false;
+        }
+
+        foreach (var stamp in entry.FileStamps)
+        {
+            try
+            {
+                var info = new FileInfo(stamp.FullPath);
+                if (!info.Exists
+                    || info.Length != stamp.Length
+                    || info.LastWriteTimeUtc.Ticks != stamp.LastWriteUtcTicks)
+                {
+                    return false;
+                }
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string NormalizeCacheLocalPath(string localPath)
+    {
+        try
+        {
+            var full = Path.GetFullPath(localPath.Trim());
+            return full.Length > 3
+                ? full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                : full;
+        }
+        catch
+        {
+            return localPath.Trim();
+        }
+    }
+
+    private static long TryGetDirectoryLastWriteTicks(string directoryPath)
+    {
+        try
+        {
+            return Directory.Exists(directoryPath)
+                ? Directory.GetLastWriteTimeUtc(directoryPath).Ticks
+                : -1;
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
+    private static string BuildCacheKey(
+        string normalizedLocalPath,
+        bool autoWatchIgnoreFiles,
+        IReadOnlyCollection<string> enabledIgnoreTypes,
+        IReadOnlyCollection<string> enabledPresets,
+        IReadOnlyCollection<string> customRules)
+    {
+        var sb = new StringBuilder(256);
+        sb.Append(normalizedLocalPath.ToUpperInvariant());
+        sb.Append('|').Append(autoWatchIgnoreFiles ? '1' : '0');
+        sb.Append('|');
+
+        foreach (var type in enabledIgnoreTypes.OrderBy(static x => x, StringComparer.OrdinalIgnoreCase))
+        {
+            sb.Append(type.ToLowerInvariant()).Append('\u001f');
+        }
+
+        sb.Append('|');
+        foreach (var preset in enabledPresets)
+        {
+            sb.Append(preset).Append('\u001f');
+        }
+
+        sb.Append('|');
+        foreach (var rule in customRules)
+        {
+            sb.Append(rule).Append('\u001f');
+        }
+
+        return sb.ToString();
+    }
+
+    private static List<(string RelativePath, string FullPath, string IgnoreFileName, IReadOnlyList<string> RawLines, long Length, long LastWriteUtcTicks)> DiscoverIgnoreFiles(string localPath)
+    {
+        var discovered = new List<(string RelativePath, string FullPath, string IgnoreFileName, IReadOnlyList<string> RawLines, long Length, long LastWriteUtcTicks)>();
         if (string.IsNullOrWhiteSpace(localPath) || !Directory.Exists(localPath))
         {
             return discovered;
@@ -313,9 +509,10 @@ public sealed class GitignoreToRcloneCompiler(AppPaths appPaths) : IGitignoreToR
 
                 try
                 {
+                    var fileInfo = new FileInfo(fullPath);
                     var lines = File.ReadAllLines(fullPath);
                     var relativePath = string.IsNullOrEmpty(relDir) ? fileName : $"{relDir}/{fileName}";
-                    discovered.Add((relativePath, fileName, lines));
+                    discovered.Add((relativePath, fullPath, fileName, lines, fileInfo.Length, fileInfo.LastWriteTimeUtc.Ticks));
                 }
                 catch (IOException)
                 {
@@ -350,7 +547,7 @@ public sealed class GitignoreToRcloneCompiler(AppPaths appPaths) : IGitignoreToR
             foreach (var subDir in subDirs)
             {
                 var dirName = Path.GetFileName(subDir);
-                if (string.IsNullOrEmpty(dirName) || SkippedScanDirectories.Contains(dirName))
+                if (string.IsNullOrEmpty(dirName) || DefaultSkippedScanDirectories.Contains(dirName))
                 {
                     continue;
                 }
@@ -762,76 +959,18 @@ public sealed class GitignoreToRcloneCompiler(AppPaths appPaths) : IGitignoreToR
             return false;
         }
 
-        if (patternBody is "**" or "/**")
+        if (CompiledPatternCache.TryGetValue(patternBody, out var matcher))
         {
-            return true;
+            return matcher.IsMatch(normalizedPath, isDirectory);
         }
 
-        // Mirror rclone fs/filter/glob.go anchoring:
-        // Leading '/' anchors to root (^); otherwise unanchored ((?:^|/)).
-        var anchored = patternBody.StartsWith('/');
-        var body = anchored ? patternBody[1..] : patternBody;
-        var anchorPrefix = anchored ? "^" : "(?:^|/)";
-
-        // Directory pattern ending with '/' (e.g., "bin/", "/build/", "**/bin/")
-        if (body.EndsWith('/'))
+        if (CompiledPatternCache.Count >= MaxCompiledPatternCacheEntries)
         {
-            var dirCore = body.TrimEnd('/');
-            if (dirCore.Length == 0)
-            {
-                return true;
-            }
-
-            var coreRegex = GlobToRegexFragment(dirCore);
-            var fullRegex = isDirectory
-                ? $"{anchorPrefix}{coreRegex}(?:/.*)?$"
-                : $"{anchorPrefix}{coreRegex}/.*$";
-            return SafeRegexIsMatch(normalizedPath, fullRegex);
+            CompiledPatternCache.Clear();
         }
 
-        // Recursive directory pattern ending with '/**' (e.g., "node_modules/**", "/build/**", "/src/ui/**/dist/**")
-        if (body.EndsWith("/**", StringComparison.Ordinal))
-        {
-            var dirCore = body[..^3];
-            if (dirCore.Length == 0)
-            {
-                return true;
-            }
-
-            var coreRegex = GlobToRegexFragment(dirCore);
-            var fullRegex = isDirectory
-                ? $"{anchorPrefix}{coreRegex}(?:/.*)?$"
-                : $"{anchorPrefix}{coreRegex}/.*$";
-            return SafeRegexIsMatch(normalizedPath, fullRegex);
-        }
-
-        // Standard file/path pattern (e.g., "Makefile", "*.env", "/dist", "/src/temp/*.log")
-        var regex = $"{anchorPrefix}{GlobToRegexFragment(body)}$";
-        return SafeRegexIsMatch(normalizedPath, regex);
-    }
-
-    private static bool SafeRegexIsMatch(string input, string pattern)
-    {
-        try
-        {
-            return Regex.IsMatch(
-                input,
-                pattern,
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-                RegexMatchTimeout);
-        }
-        catch (RegexParseException)
-        {
-            return false;
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            return false;
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
+        matcher = CompiledPatternCache.GetOrAdd(patternBody, static body => CompiledPatternMatcher.Create(body));
+        return matcher.IsMatch(normalizedPath, isDirectory);
     }
 
     private static string GlobToRegexFragment(string glob)
@@ -883,5 +1022,128 @@ public sealed class GitignoreToRcloneCompiler(AppPaths appPaths) : IGitignoreToR
         }
 
         return sb.ToString();
+    }
+
+    private sealed record IgnoreFileStamp(string FullPath, long Length, long LastWriteUtcTicks);
+
+    private sealed record CachedCompilationEntry(
+        string NormalizedLocalPath,
+        CompiledFilterDocument Document,
+        DateTime CachedAtUtc,
+        long RootDirLastWriteUtcTicks,
+        IReadOnlyList<IgnoreFileStamp> FileStamps);
+
+    private sealed class CompiledPatternMatcher
+    {
+        private static readonly CompiledPatternMatcher Never = new(matchAll: false, null, null);
+        private static readonly CompiledPatternMatcher Always = new(matchAll: true, null, null);
+
+        private readonly bool _matchAll;
+        private readonly Regex? _fileRegex;
+        private readonly Regex? _dirRegex;
+
+        private CompiledPatternMatcher(bool matchAll, Regex? fileRegex, Regex? dirRegex)
+        {
+            _matchAll = matchAll;
+            _fileRegex = fileRegex;
+            _dirRegex = dirRegex;
+        }
+
+        public static CompiledPatternMatcher Create(string patternBody)
+        {
+            if (string.IsNullOrEmpty(patternBody))
+            {
+                return Never;
+            }
+
+            if (patternBody is "**" or "/**")
+            {
+                return Always;
+            }
+
+            // Mirror rclone fs/filter/glob.go anchoring:
+            // Leading '/' anchors to root (^); otherwise unanchored ((?:^|/)).
+            var anchored = patternBody.StartsWith('/');
+            var body = anchored ? patternBody[1..] : patternBody;
+            var anchorPrefix = anchored ? "^" : "(?:^|/)";
+
+            // Directory pattern ending with '/' (e.g., "bin/", "/build/", "**/bin/")
+            if (body.EndsWith('/'))
+            {
+                var dirCore = body.TrimEnd('/');
+                if (dirCore.Length == 0)
+                {
+                    return Always;
+                }
+
+                var coreRegex = GlobToRegexFragment(dirCore);
+                return new CompiledPatternMatcher(
+                    matchAll: false,
+                    fileRegex: TryCompileRegex($"{anchorPrefix}{coreRegex}/.*$"),
+                    dirRegex: TryCompileRegex($"{anchorPrefix}{coreRegex}(?:/.*)?$"));
+            }
+
+            // Recursive directory pattern ending with '/**' (e.g., "node_modules/**", "/build/**", "/src/ui/**/dist/**")
+            if (body.EndsWith("/**", StringComparison.Ordinal))
+            {
+                var dirCore = body[..^3];
+                if (dirCore.Length == 0)
+                {
+                    return Always;
+                }
+
+                var coreRegex = GlobToRegexFragment(dirCore);
+                return new CompiledPatternMatcher(
+                    matchAll: false,
+                    fileRegex: TryCompileRegex($"{anchorPrefix}{coreRegex}/.*$"),
+                    dirRegex: TryCompileRegex($"{anchorPrefix}{coreRegex}(?:/.*)?$"));
+            }
+
+            // Standard file/path pattern (e.g., "Makefile", "*.env", "/dist", "/src/temp/*.log")
+            var standardRegex = TryCompileRegex($"{anchorPrefix}{GlobToRegexFragment(body)}$");
+            return new CompiledPatternMatcher(matchAll: false, standardRegex, standardRegex);
+        }
+
+        public bool IsMatch(string normalizedPath, bool isDirectory)
+        {
+            if (_matchAll)
+            {
+                return true;
+            }
+
+            var regex = isDirectory ? _dirRegex : _fileRegex;
+            if (regex is null)
+            {
+                return false;
+            }
+
+            try
+            {
+                return regex.IsMatch(normalizedPath);
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return false;
+            }
+        }
+
+        private static Regex? TryCompileRegex(string pattern)
+        {
+            try
+            {
+                return new Regex(
+                    pattern,
+                    RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+                    RegexMatchTimeout);
+            }
+            catch (RegexParseException)
+            {
+                return null;
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+        }
     }
 }

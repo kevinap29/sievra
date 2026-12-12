@@ -26,18 +26,6 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
     private static readonly HashSet<string> SupportedIgnoreSet =
         new(SievraConstants.SupportedIgnoreFiles, StringComparer.OrdinalIgnoreCase);
 
-    private static readonly HashSet<string> SkippedIgnoreScanDirectories =
-        new(StringComparer.OrdinalIgnoreCase)
-        {
-            ".git",
-            "node_modules",
-            "bin",
-            "obj",
-            ".vs",
-            ".venv",
-            "__pycache__"
-        };
-
     private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
     private readonly IGitignoreToRcloneCompiler _filterCompiler;
     private readonly IDirtyPathTracker _dirtyPathTracker;
@@ -195,7 +183,7 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
 
         for (var i = 0; i < segments.Length - 1; i++)
         {
-            if (SkippedIgnoreScanDirectories.Contains(segments[i]))
+            if (GitignoreToRcloneCompiler.DefaultSkippedScanDirectories.Contains(segments[i]))
             {
                 return false;
             }
@@ -318,6 +306,7 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
                 return;
             }
 
+            _filterCompiler.InvalidatePathCache(pair.LocalPath);
             var compiled = CompilePairFilter(pair);
             state.UpdateMetadata(pair, compiled);
 

@@ -29,7 +29,8 @@ internal static class SyncPairMappingHelpers
 
     public static (CompiledFilterDocument Compiled, CompiledFilterSnapshotDto Snapshot) BuildFilterSnapshot(
         SyncPair pair,
-        IGitignoreToRcloneCompiler compiler)
+        IGitignoreToRcloneCompiler compiler,
+        bool useCache = false)
     {
         var enabledTypes = ParseEnabledIgnoreTypes(pair.EnabledIgnoreTypesJson);
         var enabledPresets = pair.IgnoreRules
@@ -43,12 +44,19 @@ internal static class SyncPairMappingHelpers
             .Select(r => r.Pattern)
             .ToList();
 
-        var compiled = compiler.Compile(
-            pair.LocalPath,
-            pair.AutoWatchIgnoreFiles,
-            enabledTypes,
-            enabledPresets,
-            customRules);
+        var compiled = useCache
+            ? compiler.CompileCached(
+                pair.LocalPath,
+                pair.AutoWatchIgnoreFiles,
+                enabledTypes,
+                enabledPresets,
+                customRules)
+            : compiler.Compile(
+                pair.LocalPath,
+                pair.AutoWatchIgnoreFiles,
+                enabledTypes,
+                enabledPresets,
+                customRules);
 
         var hashChanged = pair.SavedFilterHash is not null
             && !string.Equals(pair.SavedFilterHash, compiled.Hash, StringComparison.Ordinal);
@@ -69,9 +77,9 @@ internal static class SyncPairMappingHelpers
         return (compiled, snapshot);
     }
 
-    public static SyncPairDto ToDto(SyncPair pair, IGitignoreToRcloneCompiler compiler)
+    public static SyncPairDto ToDto(SyncPair pair, IGitignoreToRcloneCompiler compiler, bool useCache = false)
     {
-        var (compiled, snapshot) = BuildFilterSnapshot(pair, compiler);
+        var (compiled, snapshot) = BuildFilterSnapshot(pair, compiler, useCache);
         var remoteFullPath = RclonePayloadBuilder.BuildRemoteFullPath(
             pair.StorageRemote.RcloneRemoteName,
             pair.StorageRemote.ProviderType,

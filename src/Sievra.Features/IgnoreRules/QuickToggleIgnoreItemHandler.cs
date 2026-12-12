@@ -114,6 +114,7 @@ public sealed class QuickToggleIgnoreItemHandler(
             }
         }
 
+        filterCompiler.InvalidatePathCache(pair.LocalPath);
         var (afterCompiled, snapshot) = SyncPairMappingHelpers.BuildFilterSnapshot(pair, filterCompiler);
         await filterCompiler.WriteFilterFileAtomicallyAsync(pair.Id, afterCompiled.FilterText, ct).ConfigureAwait(false);
 

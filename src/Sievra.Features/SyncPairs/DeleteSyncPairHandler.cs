@@ -36,6 +36,7 @@ public sealed class DeleteSyncPairHandler(
         watcherCoordinator.RemoveWatcher(pair.Id);
         dirtyPathTracker.ClearPair(pair.Id);
         filterCompiler.DeleteFilterFileIfExists(pair.Id);
+        filterCompiler.InvalidatePathCache(pair.LocalPath);
 
         db.SyncPairs.Remove(pair);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);

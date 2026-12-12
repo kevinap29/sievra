@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -50,38 +51,36 @@ public sealed class SyncQueueWorker(
     ILogger<SyncQueueWorker> logger) : ISyncOrchestrator
 {
     private const string RcloneCheckAccessMarkerFile = "RCLONE_TEST";
+    private const int MaxConflictScanDepth = 8;
+    public const int MaxConcurrentJobs = 2;
+
     private static readonly TimeSpan PostSyncWatcherCooldown = TimeSpan.FromSeconds(2);
+    private static readonly Regex BisyncConflictFileRegex = new(
+        @"\.conflict\d*(?:\.|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private readonly Channel<SyncWorkItem> _channel = Channel.CreateUnbounded<SyncWorkItem>(
-        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+        new UnboundedChannelOptions { SingleReader = false, SingleWriter = false });
 
     private readonly ConcurrentDictionary<Guid, bool> _queuedPairs = new();
+    private readonly ConcurrentDictionary<Guid, bool> _pendingRequeuePairs = new();
+    private readonly ConcurrentDictionary<Guid, byte> _runningPairs = new();
+    private readonly ConcurrentDictionary<Guid, ActiveJobState> _activeJobs = new();
     private readonly ConcurrentDictionary<Guid, byte> _mutatingLocalSyncPairs = new();
     private readonly ConcurrentDictionary<Guid, DateTime> _suppressWatcherUntilUtc = new();
-    private readonly Lock _activeLock = new();
+    private readonly Lock _lifecycleLock = new();
 
     private CancellationTokenSource? _workerCts;
-    private Task? _workerTask;
-
-    private ActiveTransferDto? _activeTransfer;
-    private Guid? _activePairId;
-    private long? _activeJobId;
-    private CancellationTokenSource? _activeJobCts;
+    private Task[]? _workerTasks;
 
     public event Action<PairSyncStateChangedEventArgs>? PairSyncStateChanged;
 
-    public int QueueCount => _queuedPairs.Count;
+    public int QueueCount => _queuedPairs.Count + _pendingRequeuePairs.Count;
 
-    public ActiveTransferDto? ActiveTransfer
-    {
-        get
-        {
-            lock (_activeLock)
-            {
-                return _activeTransfer;
-            }
-        }
-    }
+    public ActiveTransferDto? ActiveTransfer =>
+        _activeJobs.Values
+            .OrderBy(j => j.StartedUtc)
+            .FirstOrDefault()?.Transfer;
 
     public bool IsPairActivelySyncing(Guid syncPairId)
     {
@@ -105,43 +104,39 @@ public sealed class SyncQueueWorker(
 
     public Task StartAsync(CancellationToken ct = default)
     {
-        if (_workerTask is not null && !_workerTask.IsCompleted)
+        lock (_lifecycleLock)
         {
+            if (_workerTasks is not null && _workerTasks.Any(t => !t.IsCompleted))
+            {
+                return Task.CompletedTask;
+            }
+
+            _workerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var token = _workerCts.Token;
+            _workerTasks = Enumerable.Range(0, MaxConcurrentJobs)
+                .Select(_ => Task.Run(() => ProcessQueueLoopAsync(token), CancellationToken.None))
+                .ToArray();
             return Task.CompletedTask;
         }
-
-        _workerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        _workerTask = Task.Run(() => ProcessQueueLoopAsync(_workerCts.Token), CancellationToken.None);
-        return Task.CompletedTask;
     }
 
     public async Task StopAsync(CancellationToken ct = default)
     {
-        CancellationTokenSource? jobCts;
-        long? activeJobId;
-        lock (_activeLock)
-        {
-            jobCts = _activeJobCts;
-            activeJobId = _activeJobId;
-        }
-
-        if (activeJobId.HasValue)
+        var activeSnapshot = _activeJobs.Values.ToList();
+        foreach (var job in activeSnapshot)
         {
             try
             {
-                await rcClient.StopJobAsync(activeJobId.Value, ct).ConfigureAwait(false);
+                await rcClient.StopJobAsync(job.JobId, ct).ConfigureAwait(false);
             }
             catch
             {
                 // Ignore stop errors during shutdown.
             }
-        }
 
-        if (jobCts is not null)
-        {
             try
             {
-                await jobCts.CancelAsync().ConfigureAwait(false);
+                await job.JobCts.CancelAsync().ConfigureAwait(false);
             }
             catch
             {
@@ -149,14 +144,24 @@ public sealed class SyncQueueWorker(
             }
         }
 
-        if (_workerCts is not null)
+        CancellationTokenSource? workerCts;
+        Task[]? workerTasks;
+        lock (_lifecycleLock)
         {
-            await _workerCts.CancelAsync().ConfigureAwait(false);
-            if (_workerTask is not null)
+            workerCts = _workerCts;
+            workerTasks = _workerTasks;
+            _workerCts = null;
+            _workerTasks = null;
+        }
+
+        if (workerCts is not null)
+        {
+            await workerCts.CancelAsync().ConfigureAwait(false);
+            if (workerTasks is not null && workerTasks.Length > 0)
             {
                 try
                 {
-                    await _workerTask.ConfigureAwait(false);
+                    await Task.WhenAll(workerTasks).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -164,17 +169,37 @@ public sealed class SyncQueueWorker(
                 }
             }
 
-            _workerCts.Dispose();
-            _workerCts = null;
-            _workerTask = null;
+            workerCts.Dispose();
         }
 
+        _activeJobs.Clear();
+        _runningPairs.Clear();
+        _pendingRequeuePairs.Clear();
         _mutatingLocalSyncPairs.Clear();
         _suppressWatcherUntilUtc.Clear();
     }
 
     public Task<Result> EnqueueAsync(Guid syncPairId, bool forceResync = false, CancellationToken ct = default)
     {
+        if (_runningPairs.ContainsKey(syncPairId))
+        {
+            _pendingRequeuePairs.AddOrUpdate(
+                syncPairId,
+                _ => forceResync,
+                (_, existingForce) => existingForce || forceResync);
+
+            if (!_runningPairs.ContainsKey(syncPairId)
+                && _pendingRequeuePairs.TryRemove(syncPairId, out var missedForce))
+            {
+                forceResync |= missedForce;
+            }
+            else
+            {
+                stateNotifier.NotifyStateChanged();
+                return Task.FromResult(Result.Success());
+            }
+        }
+
         var alreadyQueued = false;
         _queuedPairs.AddOrUpdate(
             syncPairId,
@@ -201,27 +226,13 @@ public sealed class SyncQueueWorker(
     public async Task<Result> StopPairJobAsync(Guid syncPairId, CancellationToken ct = default)
     {
         _queuedPairs.TryRemove(syncPairId, out _);
+        _pendingRequeuePairs.TryRemove(syncPairId, out _);
 
-        long? jobIdToStop = null;
-        CancellationTokenSource? jobCts = null;
-
-        lock (_activeLock)
+        if (_activeJobs.TryGetValue(syncPairId, out var activeJob))
         {
-            if (_activePairId == syncPairId)
-            {
-                jobIdToStop = _activeJobId;
-                jobCts = _activeJobCts;
-            }
-        }
-
-        if (jobIdToStop.HasValue)
-        {
-            logBuffer.Add(SievraConstants.LogLevels.Warn, $"Cancelling active sync job #{jobIdToStop.Value} for pair {syncPairId:D}...");
-            var stopResult = await rcClient.StopJobAsync(jobIdToStop.Value, ct).ConfigureAwait(false);
-            if (jobCts is not null)
-            {
-                try { await jobCts.CancelAsync().ConfigureAwait(false); } catch { /* ignore */ }
-            }
+            logBuffer.Add(SievraConstants.LogLevels.Warn, $"Cancelling active sync job #{activeJob.JobId} for pair {syncPairId:D}...");
+            var stopResult = await rcClient.StopJobAsync(activeJob.JobId, ct).ConfigureAwait(false);
+            try { await activeJob.JobCts.CancelAsync().ConfigureAwait(false); } catch { /* ignore */ }
 
             stateNotifier.NotifyStateChanged();
             return stopResult;
@@ -233,20 +244,129 @@ public sealed class SyncQueueWorker(
 
     public void Dispose()
     {
-        lock (_activeLock)
+        foreach (var job in _activeJobs.Values)
         {
-            try { _activeJobCts?.Cancel(); } catch { /* ignore */ }
+            try { job.JobCts.Cancel(); } catch { /* ignore */ }
         }
 
-        try { _workerCts?.Cancel(); } catch { /* ignore */ }
-        _workerCts?.Dispose();
-        _workerCts = null;
-        _workerTask = null;
+        CancellationTokenSource? workerCts;
+        lock (_lifecycleLock)
+        {
+            workerCts = _workerCts;
+            _workerCts = null;
+            _workerTasks = null;
+        }
+
+        try { workerCts?.Cancel(); } catch { /* ignore */ }
+        workerCts?.Dispose();
+        _activeJobs.Clear();
+        _runningPairs.Clear();
+        _pendingRequeuePairs.Clear();
+        _mutatingLocalSyncPairs.Clear();
+        _suppressWatcherUntilUtc.Clear();
     }
 
     public async ValueTask DisposeAsync()
     {
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
+    }
+
+    public static IReadOnlyList<string> DetectBisyncConflictFiles(string localPath, int maxResults = 10)
+    {
+        var conflicts = new List<string>();
+        if (string.IsNullOrWhiteSpace(localPath) || !Directory.Exists(localPath) || maxResults <= 0)
+        {
+            return conflicts;
+        }
+
+        var queue = new Queue<(string FullPath, string RelDir, int Depth)>();
+        queue.Enqueue((localPath, string.Empty, 0));
+
+        while (queue.Count > 0 && conflicts.Count < maxResults)
+        {
+            var (currentDir, relDir, depth) = queue.Dequeue();
+
+            string[] files;
+            try
+            {
+                files = Directory.GetFiles(currentDir);
+            }
+            catch (IOException)
+            {
+                continue;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            foreach (var file in files)
+            {
+                if (conflicts.Count >= maxResults)
+                {
+                    break;
+                }
+
+                var fileName = Path.GetFileName(file);
+                if (!string.IsNullOrEmpty(fileName) && BisyncConflictFileRegex.IsMatch(fileName))
+                {
+                    var relPath = string.IsNullOrEmpty(relDir) ? fileName : $"{relDir}/{fileName}";
+                    conflicts.Add(relPath);
+                }
+            }
+
+            if (depth >= MaxConflictScanDepth || conflicts.Count >= maxResults)
+            {
+                continue;
+            }
+
+            string[] subDirs;
+            try
+            {
+                subDirs = Directory.GetDirectories(currentDir);
+            }
+            catch (IOException)
+            {
+                continue;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            Array.Sort(subDirs, StringComparer.OrdinalIgnoreCase);
+            foreach (var subDir in subDirs)
+            {
+                var dirName = Path.GetFileName(subDir);
+                if (string.IsNullOrEmpty(dirName) || GitignoreToRcloneCompiler.DefaultSkippedScanDirectories.Contains(dirName))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var attributes = File.GetAttributes(subDir);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        continue;
+                    }
+                }
+                catch (IOException)
+                {
+                    continue;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    continue;
+                }
+
+                var nextRelDir = string.IsNullOrEmpty(relDir) ? dirName : $"{relDir}/{dirName}";
+                queue.Enqueue((subDir, nextRelDir, depth + 1));
+            }
+        }
+
+        return conflicts;
     }
 
     private async Task ProcessQueueLoopAsync(CancellationToken ct)
@@ -267,6 +387,24 @@ public sealed class SyncQueueWorker(
                     continue;
                 }
 
+                // Enforce strict per-pair mutual exclusion while allowing distinct pairs to run concurrently.
+                if (!_runningPairs.TryAdd(item.SyncPairId, 0))
+                {
+                    _pendingRequeuePairs.AddOrUpdate(
+                        item.SyncPairId,
+                        _ => forceResync,
+                        (_, existingForce) => existingForce || forceResync);
+
+                    if (!_runningPairs.ContainsKey(item.SyncPairId)
+                        && _pendingRequeuePairs.TryRemove(item.SyncPairId, out var retryForce)
+                        && !ct.IsCancellationRequested)
+                    {
+                        await EnqueueAsync(item.SyncPairId, retryForce, CancellationToken.None).ConfigureAwait(false);
+                    }
+
+                    continue;
+                }
+
                 try
                 {
                     await ExecuteSyncPairAsync(item.SyncPairId, forceResync, ct).ConfigureAwait(false);
@@ -282,7 +420,15 @@ public sealed class SyncQueueWorker(
                 }
                 finally
                 {
-                    ClearActiveTransfer();
+                    ClearActiveTransfer(item.SyncPairId);
+                    _runningPairs.TryRemove(item.SyncPairId, out _);
+
+                    if (_pendingRequeuePairs.TryRemove(item.SyncPairId, out var pendingForce)
+                        && !ct.IsCancellationRequested)
+                    {
+                        await EnqueueAsync(item.SyncPairId, pendingForce, CancellationToken.None).ConfigureAwait(false);
+                    }
+
                     stateNotifier.NotifyStateChanged();
                 }
             }
@@ -525,6 +671,10 @@ public sealed class SyncQueueWorker(
             {
                 cancelled = true;
             }
+            catch (Exception ex)
+            {
+                finalStatus = new RcloneJobStatus(jobId, true, false, $"Unexpected polling error: {ex.Message}", 0);
+            }
         }
         finally
         {
@@ -555,15 +705,36 @@ public sealed class SyncQueueWorker(
         }
         else if (finalStatus is { Success: true })
         {
-            syncLog.Status = SievraConstants.SyncLogStatuses.Success;
-            syncLog.Message = $"Completed ({filesTransferred} files, {FormatBytes(bytesTransferred)})";
-            pair.LastStatus = SievraConstants.SyncPairStatuses.Synced;
-            pair.LastError = null;
+            var conflictFiles = isBisync ? DetectBisyncConflictFiles(pair.LocalPath) : [];
             pair.LastSyncedUtc = clock.UtcNow;
             pair.RequiresResync = false;
             pair.SavedFilterHash = compiled.Hash;
             dirtyPathTracker.ClearPair(pair.Id);
-            logBuffer.Add(SievraConstants.LogLevels.Info, $"Sync [{pair.Name}] -> {payload.RemoteFullPath} completed ({filesTransferred} files).");
+
+            if (conflictFiles.Count > 0)
+            {
+                var preview = string.Join(", ", conflictFiles.Take(3));
+                if (conflictFiles.Count > 3)
+                {
+                    preview += $" (+{conflictFiles.Count - 3} more)";
+                }
+
+                syncLog.Status = SievraConstants.SyncLogStatuses.Conflict;
+                syncLog.Message = $"Completed with {conflictFiles.Count} conflict file(s): {preview}";
+                pair.LastStatus = SievraConstants.SyncPairStatuses.Conflict;
+                pair.LastError = $"Conflict file(s) detected: {preview}";
+                logBuffer.Add(
+                    SievraConstants.LogLevels.Warn,
+                    $"Sync [{pair.Name}] -> {payload.RemoteFullPath} completed with {conflictFiles.Count} conflict file(s): {preview}");
+            }
+            else
+            {
+                syncLog.Status = SievraConstants.SyncLogStatuses.Success;
+                syncLog.Message = $"Completed ({filesTransferred} files, {FormatBytes(bytesTransferred)})";
+                pair.LastStatus = SievraConstants.SyncPairStatuses.Synced;
+                pair.LastError = null;
+                logBuffer.Add(SievraConstants.LogLevels.Info, $"Sync [{pair.Name}] -> {payload.RemoteFullPath} completed ({filesTransferred} files).");
+            }
         }
         else
         {
@@ -693,32 +864,25 @@ public sealed class SyncQueueWorker(
         long totalBytes,
         string? currentFile)
     {
-        lock (_activeLock)
-        {
-            _activePairId = pairId;
-            _activeJobId = jobId;
-            _activeJobCts = jobCts;
-            _activeTransfer = new ActiveTransferDto(
-                pairId,
-                pairName,
-                jobId,
-                percentage,
-                speedDisplay,
-                bytesTransferred,
-                totalBytes,
-                currentFile);
-        }
+        var transfer = new ActiveTransferDto(
+            pairId,
+            pairName,
+            jobId,
+            percentage,
+            speedDisplay,
+            bytesTransferred,
+            totalBytes,
+            currentFile);
+
+        _activeJobs.AddOrUpdate(
+            pairId,
+            _ => new ActiveJobState(jobId, jobCts, clock.UtcNow, transfer),
+            (_, existing) => existing with { JobId = jobId, JobCts = jobCts, Transfer = transfer });
     }
 
-    private void ClearActiveTransfer()
+    private void ClearActiveTransfer(Guid pairId)
     {
-        lock (_activeLock)
-        {
-            _activePairId = null;
-            _activeJobId = null;
-            _activeJobCts = null;
-            _activeTransfer = null;
-        }
+        _activeJobs.TryRemove(pairId, out _);
     }
 
     private static IReadOnlyList<string> ParseEnabledIgnoreTypes(string json)
@@ -761,4 +925,10 @@ public sealed class SyncQueueWorker(
 
         return string.Create(CultureInfo.InvariantCulture, $"{value:0.#} {units[idx]}");
     }
+
+    private sealed record ActiveJobState(
+        long JobId,
+        CancellationTokenSource JobCts,
+        DateTime StartedUtc,
+        ActiveTransferDto Transfer);
 }

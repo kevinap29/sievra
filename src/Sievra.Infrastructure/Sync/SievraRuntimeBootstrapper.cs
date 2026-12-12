@@ -1,8 +1,10 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Sievra.Contracts;
 using Sievra.Contracts.Platform;
 using Sievra.Infrastructure.Persistence;
 using Sievra.Infrastructure.Rclone;
+using Sievra.Shared.Kernel.Abstractions;
 
 namespace Sievra.Infrastructure.Sync;
 
@@ -15,6 +17,8 @@ public interface ISievraRuntimeBootstrapper : IDisposable, IAsyncDisposable
 
 public sealed class SievraRuntimeBootstrapper(
     IDatabaseInitializer databaseInitializer,
+    IDbContextFactory<AppDbContext> dbContextFactory,
+    ISystemClock clock,
     IRcloneDaemonService daemonService,
     ISyncOrchestrator syncOrchestrator,
     IFileWatcherCoordinator watcherCoordinator,
@@ -40,6 +44,8 @@ public sealed class SievraRuntimeBootstrapper(
 
             await databaseInitializer.InitializeAsync(ct).ConfigureAwait(false);
             logBuffer.Add(SievraConstants.LogLevels.Info, "SQLite database initialized (WAL mode, user_version verified).");
+
+            await RecoverInterruptedSyncStateAsync(ct).ConfigureAwait(false);
 
             // Start rclone sidecar gracefully — app stays usable even if rclone.exe is missing
             var startResult = await daemonService.StartAsync(ct).ConfigureAwait(false);
@@ -93,5 +99,55 @@ public sealed class SievraRuntimeBootstrapper(
     {
         await ShutdownAsync(CancellationToken.None).ConfigureAwait(false);
         _gate.Dispose();
+    }
+
+    private async Task RecoverInterruptedSyncStateAsync(CancellationToken ct)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+
+        var stuckPairs = await db.SyncPairs
+            .Where(p => p.LastStatus == SievraConstants.SyncPairStatuses.Syncing)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+        foreach (var pair in stuckPairs)
+        {
+            if (pair.IsPaused)
+            {
+                pair.LastStatus = SievraConstants.SyncPairStatuses.Paused;
+            }
+            else if (pair.RequiresResync
+                && string.Equals(pair.Direction, SievraConstants.SyncDirections.Bisync, StringComparison.OrdinalIgnoreCase))
+            {
+                pair.LastStatus = SievraConstants.SyncPairStatuses.ResyncRequired;
+            }
+            else
+            {
+                pair.LastStatus = SievraConstants.SyncPairStatuses.Error;
+            }
+
+            pair.LastError = "Previous sync was interrupted by an unexpected shutdown.";
+        }
+
+        var incompleteLogs = await db.SyncLogs
+            .Where(l => l.FinishedUtc == null)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+        var now = clock.UtcNow;
+        foreach (var log in incompleteLogs)
+        {
+            log.FinishedUtc = now;
+            log.Status = SievraConstants.SyncLogStatuses.Failed;
+            log.Message = "Interrupted by unexpected application shutdown.";
+        }
+
+        if (stuckPairs.Count > 0 || incompleteLogs.Count > 0)
+        {
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            var summary = $"Recovered {stuckPairs.Count} interrupted sync pair(s) and {incompleteLogs.Count} incomplete sync log(s) from a previous shutdown.";
+            logger.LogWarning("{RecoverySummary}", summary);
+            logBuffer.Add(SievraConstants.LogLevels.Warn, summary);
+        }
     }
 }

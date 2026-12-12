@@ -30,6 +30,7 @@ public interface ISyncOrchestrator : IDisposable, IAsyncDisposable
 
     event Action<PairSyncStateChangedEventArgs>? PairSyncStateChanged;
 
+    bool IsPairActivelySyncing(Guid syncPairId);
     Task<Result> EnqueueAsync(Guid syncPairId, bool forceResync = false, CancellationToken ct = default);
     Task<Result> StopPairJobAsync(Guid syncPairId, CancellationToken ct = default);
     Task StartAsync(CancellationToken ct = default);
@@ -49,11 +50,14 @@ public sealed class SyncQueueWorker(
     ILogger<SyncQueueWorker> logger) : ISyncOrchestrator
 {
     private const string RcloneCheckAccessMarkerFile = "RCLONE_TEST";
+    private static readonly TimeSpan PostSyncWatcherCooldown = TimeSpan.FromSeconds(2);
 
     private readonly Channel<SyncWorkItem> _channel = Channel.CreateUnbounded<SyncWorkItem>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
 
     private readonly ConcurrentDictionary<Guid, bool> _queuedPairs = new();
+    private readonly ConcurrentDictionary<Guid, byte> _mutatingLocalSyncPairs = new();
+    private readonly ConcurrentDictionary<Guid, DateTime> _suppressWatcherUntilUtc = new();
     private readonly Lock _activeLock = new();
 
     private CancellationTokenSource? _workerCts;
@@ -77,6 +81,26 @@ public sealed class SyncQueueWorker(
                 return _activeTransfer;
             }
         }
+    }
+
+    public bool IsPairActivelySyncing(Guid syncPairId)
+    {
+        if (_mutatingLocalSyncPairs.ContainsKey(syncPairId))
+        {
+            return true;
+        }
+
+        if (_suppressWatcherUntilUtc.TryGetValue(syncPairId, out var suppressUntilUtc))
+        {
+            if (clock.UtcNow < suppressUntilUtc)
+            {
+                return true;
+            }
+
+            _suppressWatcherUntilUtc.TryRemove(syncPairId, out _);
+        }
+
+        return false;
     }
 
     public Task StartAsync(CancellationToken ct = default)
@@ -144,6 +168,9 @@ public sealed class SyncQueueWorker(
             _workerCts = null;
             _workerTask = null;
         }
+
+        _mutatingLocalSyncPairs.Clear();
+        _suppressWatcherUntilUtc.Clear();
     }
 
     public Task<Result> EnqueueAsync(Guid syncPairId, bool forceResync = false, CancellationToken ct = default)
@@ -420,19 +447,16 @@ public sealed class SyncQueueWorker(
             SievraConstants.LogLevels.Info,
             $"POST {payload.Endpoint} [{pair.Name}] -> {payload.RemoteFullPath} (resync={isResync}, _async=true)");
 
-        var startJobResult = await rcClient.StartAsyncSyncJobAsync(payload.Endpoint, payload.Body, ct).ConfigureAwait(false);
-        if (startJobResult.IsFailure)
+        var mutatesLocalDisk = isBisync
+            || string.Equals(pair.Direction, SievraConstants.SyncDirections.DownloadCopy, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(pair.Direction, SievraConstants.SyncDirections.DownloadMirror, StringComparison.OrdinalIgnoreCase);
+
+        if (mutatesLocalDisk)
         {
-            await FinalizeSyncLogFailureAsync(db, pair, syncLog, startJobResult.Error!.Message, SievraConstants.SyncLogStatuses.Failed, ct)
-                .ConfigureAwait(false);
-            return;
+            _mutatingLocalSyncPairs[pair.Id] = 0;
         }
 
-        var jobId = startJobResult.Value;
-        using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        SetActiveTransfer(pair.Id, pair.Name, jobId, jobCts, 0, "0 B/s", 0, 0, null);
-        stateNotifier.NotifyStateChanged();
-
+        var jobStarted = false;
         int filesTransferred = 0;
         long bytesTransferred = 0;
         RcloneJobStatus? finalStatus = null;
@@ -440,50 +464,78 @@ public sealed class SyncQueueWorker(
 
         try
         {
-            while (!jobCts.Token.IsCancellationRequested)
+            var startJobResult = await rcClient.StartAsyncSyncJobAsync(payload.Endpoint, payload.Body, ct).ConfigureAwait(false);
+            if (startJobResult.IsFailure)
             {
-                await Task.Delay(750, jobCts.Token).ConfigureAwait(false);
+                await FinalizeSyncLogFailureAsync(db, pair, syncLog, startJobResult.Error!.Message, SievraConstants.SyncLogStatuses.Failed, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
 
-                var statsResult = await rcClient.GetCoreStatsAsync(payload.GroupName, jobCts.Token).ConfigureAwait(false);
-                if (statsResult.IsSuccess && statsResult.Value is not null)
+            jobStarted = true;
+            var jobId = startJobResult.Value;
+            using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            SetActiveTransfer(pair.Id, pair.Name, jobId, jobCts, 0, "0 B/s", 0, 0, null);
+            stateNotifier.NotifyStateChanged();
+
+            try
+            {
+                while (!jobCts.Token.IsCancellationRequested)
                 {
-                    var stats = statsResult.Value;
-                    filesTransferred = Math.Max(filesTransferred, stats.Transfers);
-                    bytesTransferred = Math.Max(bytesTransferred, stats.Bytes);
-                    var pct = stats.TotalBytes > 0
-                        ? (int)Math.Clamp(Math.Round((double)stats.Bytes / stats.TotalBytes * 100d), 0, 100)
-                        : 0;
+                    await Task.Delay(750, jobCts.Token).ConfigureAwait(false);
 
-                    SetActiveTransfer(
-                        pair.Id,
-                        pair.Name,
-                        jobId,
-                        jobCts,
-                        pct,
-                        FormatSpeed(stats.SpeedBytesPerSecond),
-                        stats.Bytes,
-                        stats.TotalBytes,
-                        stats.CurrentFile);
-                    stateNotifier.NotifyStateChanged();
-                }
+                    var statsResult = await rcClient.GetCoreStatsAsync(payload.GroupName, jobCts.Token).ConfigureAwait(false);
+                    if (statsResult.IsSuccess && statsResult.Value is not null)
+                    {
+                        var stats = statsResult.Value;
+                        filesTransferred = Math.Max(filesTransferred, stats.Transfers);
+                        bytesTransferred = Math.Max(bytesTransferred, stats.Bytes);
+                        var pct = stats.TotalBytes > 0
+                            ? (int)Math.Clamp(Math.Round((double)stats.Bytes / stats.TotalBytes * 100d), 0, 100)
+                            : 0;
 
-                var statusResult = await rcClient.GetJobStatusAsync(jobId, jobCts.Token).ConfigureAwait(false);
-                if (statusResult.IsFailure)
-                {
-                    finalStatus = new RcloneJobStatus(jobId, true, false, statusResult.Error!.Message, 0);
-                    break;
-                }
+                        SetActiveTransfer(
+                            pair.Id,
+                            pair.Name,
+                            jobId,
+                            jobCts,
+                            pct,
+                            FormatSpeed(stats.SpeedBytesPerSecond),
+                            stats.Bytes,
+                            stats.TotalBytes,
+                            stats.CurrentFile);
+                        stateNotifier.NotifyStateChanged();
+                    }
 
-                if (statusResult.Value!.Finished)
-                {
-                    finalStatus = statusResult.Value;
-                    break;
+                    var statusResult = await rcClient.GetJobStatusAsync(jobId, jobCts.Token).ConfigureAwait(false);
+                    if (statusResult.IsFailure)
+                    {
+                        finalStatus = new RcloneJobStatus(jobId, true, false, statusResult.Error!.Message, 0);
+                        break;
+                    }
+
+                    if (statusResult.Value!.Finished)
+                    {
+                        finalStatus = statusResult.Value;
+                        break;
+                    }
                 }
             }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
+            }
         }
-        catch (OperationCanceledException)
+        finally
         {
-            cancelled = true;
+            if (mutatesLocalDisk)
+            {
+                _mutatingLocalSyncPairs.TryRemove(pair.Id, out _);
+                if (jobStarted)
+                {
+                    _suppressWatcherUntilUtc[pair.Id] = clock.UtcNow.Add(PostSyncWatcherCooldown);
+                }
+            }
         }
 
         // Reload fresh entity state before final save to avoid stale state

@@ -105,6 +105,7 @@ internal sealed class FakeRcloneRcClient : IRcloneRcClient
     public List<Dictionary<string, object?>> CreatedConfigs { get; } = [];
     public List<(string Endpoint, Dictionary<string, object?> Payload)> StartedJobs { get; } = [];
     public Func<string, Result<RcloneAboutResult>>? AboutHandler { get; set; }
+    public Func<long, CancellationToken, Task<Result<RcloneJobStatus>>>? GetJobStatusHandler { get; set; }
 
     public Task<Result<JsonDocument>> PostAsync(string endpoint, object? payload, CancellationToken ct = default)
         => Task.FromResult(Result<JsonDocument>.Success(JsonDocument.Parse("{}")));
@@ -144,7 +145,9 @@ internal sealed class FakeRcloneRcClient : IRcloneRcClient
     }
 
     public Task<Result<RcloneJobStatus>> GetJobStatusAsync(long jobId, CancellationToken ct = default)
-        => Task.FromResult(Result<RcloneJobStatus>.Success(new RcloneJobStatus(jobId, true, true, null, 0.5)));
+        => GetJobStatusHandler is not null
+            ? GetJobStatusHandler(jobId, ct)
+            : Task.FromResult(Result<RcloneJobStatus>.Success(new RcloneJobStatus(jobId, true, true, null, 0.5)));
 
     public Task<Result<RcloneCoreStats>> GetCoreStatsAsync(string group, CancellationToken ct = default)
         => Task.FromResult(Result<RcloneCoreStats>.Success(new RcloneCoreStats(0, 0, 0, 0, 0, 0, null)));
@@ -157,10 +160,13 @@ internal sealed class FakeSyncOrchestrator : ISyncOrchestrator
 {
     public List<(Guid PairId, bool ForceResync)> Enqueued { get; } = [];
     public List<Guid> StoppedPairs { get; } = [];
+    public HashSet<Guid> ActivelySyncingPairs { get; } = [];
     public int QueueCount => Enqueued.Count;
     public ActiveTransferDto? ActiveTransfer => null;
 
     public event Action<PairSyncStateChangedEventArgs>? PairSyncStateChanged;
+
+    public bool IsPairActivelySyncing(Guid syncPairId) => ActivelySyncingPairs.Contains(syncPairId);
 
     public void SimulatePairSyncStateChanged(Guid pairId, bool requiresResync, string? savedFilterHash)
         => PairSyncStateChanged?.Invoke(new PairSyncStateChangedEventArgs(pairId, requiresResync, savedFilterHash));

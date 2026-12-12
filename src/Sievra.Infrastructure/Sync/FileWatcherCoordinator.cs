@@ -21,8 +21,22 @@ public interface IFileWatcherCoordinator : IDisposable, IAsyncDisposable
 
 public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
 {
+    private const int MaxIgnoreScanDepth = 8;
+
     private static readonly HashSet<string> SupportedIgnoreSet =
         new(SievraConstants.SupportedIgnoreFiles, StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> SkippedIgnoreScanDirectories =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".git",
+            "node_modules",
+            "bin",
+            "obj",
+            ".vs",
+            ".venv",
+            "__pycache__"
+        };
 
     private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
     private readonly IGitignoreToRcloneCompiler _filterCompiler;
@@ -148,6 +162,48 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
     public bool? GetWatchedPairRequiresResync(Guid syncPairId)
         => _watchers.TryGetValue(syncPairId, out var state) ? state.RequiresResync : null;
 
+    public static bool IsWatchedIgnoreFilePath(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath))
+        {
+            return false;
+        }
+
+        var normalized = relativePath.Replace('\\', '/').Trim('/');
+        if (string.IsNullOrEmpty(normalized))
+        {
+            return false;
+        }
+
+        var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+        {
+            return false;
+        }
+
+        var depth = segments.Length - 1;
+        if (depth > MaxIgnoreScanDepth)
+        {
+            return false;
+        }
+
+        var fileName = segments[^1];
+        if (!SupportedIgnoreSet.Contains(fileName))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < segments.Length - 1; i++)
+        {
+            if (SkippedIgnoreScanDirectories.Contains(segments[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public void Dispose()
     {
         _syncOrchestrator.PairSyncStateChanged -= OnPairSyncStateChanged;
@@ -222,11 +278,16 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
             return;
         }
 
-        // Check if root-level supported ignore file changed (e.g. .gitignore)
-        var isRootIgnoreFile = !relativePath.Contains('/') && SupportedIgnoreSet.Contains(relativePath);
-        if (isRootIgnoreFile && state.AutoWatchIgnoreFiles)
+        // Suppress watcher feedback loop while rclone is actively writing to this pair's local folder
+        if (_syncOrchestrator.IsPairActivelySyncing(state.PairId))
         {
-            _ = Task.Run(() => HandleRootIgnoreFileChangedAsync(state, relativePath));
+            return;
+        }
+
+        // Check if root or nested supported ignore file changed (e.g. .gitignore, packages/web/.gitignore)
+        if (state.AutoWatchIgnoreFiles && IsWatchedIgnoreFilePath(relativePath))
+        {
+            _ = Task.Run(() => HandleIgnoreFileChangedAsync(state, relativePath));
             return;
         }
 
@@ -241,7 +302,7 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
         ScheduleDebounce(state);
     }
 
-    private async Task HandleRootIgnoreFileChangedAsync(WatchedPairState state, string ignoreFileName)
+    private async Task HandleIgnoreFileChangedAsync(WatchedPairState state, string relativeIgnorePath)
     {
         try
         {
@@ -273,27 +334,27 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
                 state.UpdateSyncState(requiresResync: true, pair.SavedFilterHash);
                 _logBuffer.Add(
                     SievraConstants.LogLevels.Warn,
-                    $"Detected change in '{ignoreFileName}' for [{pair.Name}]. Filter hash changed — --resync required.");
+                    $"Detected change in '{relativeIgnorePath}' for [{pair.Name}]. Filter hash changed — --resync required.");
                 _stateNotifier.NotifyStateChanged();
             }
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Error processing root ignore file change for pair {PairId}.", state.PairId);
+            _logger.LogWarning(ex, "Error processing ignore file change '{RelativePath}' for pair {PairId}.", relativeIgnorePath, state.PairId);
         }
     }
 
     private void ScheduleDebounce(WatchedPairState state)
     {
         var targetUtc = _clock.UtcNow.AddSeconds(SievraConstants.WatcherDebounceSeconds);
-        var cts = state.ResetDebounce(targetUtc);
+        var (cts, token) = state.ResetDebounce(targetUtc);
         _stateNotifier.NotifyStateChanged();
 
         _ = Task.Run(async () =>
         {
             try
             {
-                while (!cts.Token.IsCancellationRequested)
+                while (!token.IsCancellationRequested)
                 {
                     var remaining = state.GetRemainingSeconds(_clock.UtcNow);
                     if (remaining <= 0)
@@ -302,10 +363,10 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
                     }
 
                     _stateNotifier.NotifyStateChanged();
-                    await Task.Delay(1000, cts.Token).ConfigureAwait(false);
+                    await Task.Delay(1000, token).ConfigureAwait(false);
                 }
 
-                if (cts.Token.IsCancellationRequested)
+                if (token.IsCancellationRequested)
                 {
                     return;
                 }
@@ -329,7 +390,11 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
             {
                 // Debounce was superseded by a newer file event or disposal.
             }
-        });
+            finally
+            {
+                cts.Dispose();
+            }
+        }, CancellationToken.None);
     }
 
     private CompiledFilterDocument CompilePairFilter(SyncPair pair)
@@ -405,15 +470,15 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
             _savedFilterHash = savedFilterHash;
         }
 
-        public CancellationTokenSource ResetDebounce(DateTime targetUtc)
+        public (CancellationTokenSource Cts, CancellationToken Token) ResetDebounce(DateTime targetUtc)
         {
             lock (_debounceLock)
             {
-                _debounceCts?.Cancel();
-                _debounceCts?.Dispose();
-                _debounceCts = new CancellationTokenSource();
+                try { _debounceCts?.Cancel(); } catch (ObjectDisposedException) { /* already disposed by previous task */ }
+                var next = new CancellationTokenSource();
+                _debounceCts = next;
                 _debounceTargetUtc = targetUtc;
-                return _debounceCts;
+                return (next, next.Token);
             }
         }
 
@@ -443,8 +508,7 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
         {
             lock (_debounceLock)
             {
-                _debounceCts?.Cancel();
-                _debounceCts?.Dispose();
+                try { _debounceCts?.Cancel(); } catch (ObjectDisposedException) { /* already disposed by task */ }
                 _debounceCts = null;
                 _debounceTargetUtc = null;
             }

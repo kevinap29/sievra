@@ -39,6 +39,7 @@ public sealed class RcloneDaemonService(
     ILogger<RcloneDaemonService> logger) : IRcloneDaemonService
 {
     public const string HealthCheckEndpoint = "/rc/noopauth";
+    public const int MaxWatchdogRestartAttempts = 5;
 
     private const int MaxFailureBodySnippetLength = 200;
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
@@ -465,6 +466,13 @@ public sealed class RcloneDaemonService(
         return port;
     }
 
+    public static TimeSpan ComputeRestartBackoffDelay(int attemptNumber)
+    {
+        var clamped = Math.Clamp(attemptNumber, 1, 6);
+        var seconds = Math.Min(60, 2 * (1 << (clamped - 1)));
+        return TimeSpan.FromSeconds(seconds);
+    }
+
     public static string FormatStartupHealthCheckFailure(
         string? failureDetail,
         string? masterKey,
@@ -715,20 +723,46 @@ public sealed class RcloneDaemonService(
                     if (!healthy && !_intentionalStop && !token.IsCancellationRequested)
                     {
                         logBuffer.Add(SievraConstants.LogLevels.Warn, "rclone rcd health check failed; attempting automatic restart...");
-                        await CleanupProcessOnCrashAsync(token).ConfigureAwait(false);
-                        await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
-                        if (_intentionalStop || token.IsCancellationRequested)
+                        var recovered = false;
+
+                        for (var attempt = 1; attempt <= MaxWatchdogRestartAttempts; attempt++)
                         {
-                            break;
+                            await CleanupProcessOnCrashAsync(token).ConfigureAwait(false);
+                            var delay = ComputeRestartBackoffDelay(attempt);
+                            await Task.Delay(delay, token).ConfigureAwait(false);
+                            if (_intentionalStop || token.IsCancellationRequested)
+                            {
+                                break;
+                            }
+
+                            var restart = await StartInternalAsync(token, isAutoRestart: true).ConfigureAwait(false);
+                            if (_intentionalStop || token.IsCancellationRequested)
+                            {
+                                break;
+                            }
+
+                            if (restart.IsSuccess)
+                            {
+                                recovered = true;
+                                logBuffer.Add(
+                                    SievraConstants.LogLevels.Info,
+                                    $"rclone rcd sidecar recovered on automatic restart attempt {attempt}/{MaxWatchdogRestartAttempts}.");
+                                break;
+                            }
+
+                            logBuffer.Add(
+                                SievraConstants.LogLevels.Warn,
+                                $"Automatic sidecar restart attempt {attempt}/{MaxWatchdogRestartAttempts} failed: {restart.Error!.Message}");
                         }
 
-                        var restart = await StartInternalAsync(token, isAutoRestart: true).ConfigureAwait(false);
-                        if (restart.IsFailure)
+                        if (!recovered && !_intentionalStop && !token.IsCancellationRequested)
                         {
-                            logBuffer.Add(SievraConstants.LogLevels.Error, $"Automatic sidecar restart failed: {restart.Error!.Message}");
+                            _startupError = $"rclone rcd automatic restart failed after {MaxWatchdogRestartAttempts} attempts.";
+                            logBuffer.Add(SievraConstants.LogLevels.Error, _startupError);
+                            stateNotifier.NotifyStateChanged();
                         }
 
-                        break; // New StartInternalAsync launched a fresh watchdog (or aborted on shutdown)
+                        break; // New StartInternalAsync launched a fresh watchdog (or exhausted retries / aborted on shutdown)
                     }
                 }
             }

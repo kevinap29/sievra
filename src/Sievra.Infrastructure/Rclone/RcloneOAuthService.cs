@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Sievra.Contracts;
 using Sievra.Contracts.Remotes;
+using Sievra.Infrastructure.Security;
 using Sievra.Infrastructure.Sync;
 using Sievra.Shared.Kernel.Paths;
 using Sievra.Shared.Kernel.Primitives;
@@ -80,6 +82,10 @@ public sealed partial class RcloneOAuthService(
                 SievraConstants.ErrorCodes.RcloneError,
                 "Failed to launch rclone authorize process.");
         }
+
+        using var jobObject = OperatingSystem.IsWindows()
+            ? TryBindOAuthProcessToJobObject(proc, logBuffer)
+            : null;
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(DefaultOAuthTimeout);
@@ -208,6 +214,24 @@ public sealed partial class RcloneOAuthService(
         catch
         {
             return false;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static WindowsJobObject? TryBindOAuthProcessToJobObject(Process proc, IDaemonLogBuffer logBuffer)
+    {
+        WindowsJobObject? jobObject = null;
+        try
+        {
+            jobObject = new WindowsJobObject();
+            jobObject.AssignProcess(proc);
+            return jobObject;
+        }
+        catch (Exception ex)
+        {
+            jobObject?.Dispose();
+            logBuffer.Add(SievraConstants.LogLevels.Warn, $"Windows Job Object warning (OAuth): {ex.Message}");
+            return null;
         }
     }
 

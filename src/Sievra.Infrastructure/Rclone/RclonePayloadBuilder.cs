@@ -57,7 +57,22 @@ public static class RclonePayloadBuilder
                 return baseDir;
             }
 
+            if (cleanedSub.IndexOfAny(['\0', ':', '*', '?', '"', '<', '>', '|']) >= 0
+                || cleanedSub.Split('/', StringSplitOptions.RemoveEmptyEntries).Any(s => s.Trim() is "." or ".."))
+            {
+                throw new ArgumentException(
+                    $"Remote subfolder path '{remoteSubPath}' is invalid or attempts path traversal.",
+                    nameof(remoteSubPath));
+            }
+
             var subOsPath = cleanedSub.Replace('/', Path.DirectorySeparatorChar);
+            if (Path.IsPathRooted(subOsPath))
+            {
+                throw new ArgumentException(
+                    $"Remote subfolder path '{remoteSubPath}' must be relative.",
+                    nameof(remoteSubPath));
+            }
+
             return Path.Combine(baseDir, subOsPath);
         }
 
@@ -114,6 +129,7 @@ public static class RclonePayloadBuilder
                 ["workdir"] = options.BisyncWorkDir,
                 ["resilient"] = true,
                 ["recover"] = true,
+                ["maxLock"] = "15m",
                 ["conflictResolve"] = options.ConflictPolicy,
                 ["resync"] = options.IsResync,
                 ["checkAccess"] = options.CheckAccess,

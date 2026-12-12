@@ -58,8 +58,11 @@ public sealed class SyncQueueWorker(
 
     private static readonly TimeSpan PostSyncWatcherCooldown = TimeSpan.FromSeconds(2);
     private static readonly Regex BisyncConflictFileRegex = new(
-        @"\.conflict\d*(?:\.|$)",
+        @"\.conflict\d+(?:\.|$)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    public static bool IsBisyncConflictFileName(string? fileName)
+        => !string.IsNullOrEmpty(fileName) && BisyncConflictFileRegex.IsMatch(fileName);
 
     private readonly Channel<SyncWorkItem> _channel = Channel.CreateUnbounded<SyncWorkItem>(
         new UnboundedChannelOptions { SingleReader = false, SingleWriter = false });
@@ -322,7 +325,10 @@ public sealed class SyncQueueWorker(
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
-    public static IReadOnlyList<string> DetectBisyncConflictFiles(string localPath, int maxResults = 10)
+    public static IReadOnlyList<string> DetectBisyncConflictFiles(
+        string localPath,
+        int maxResults = 10,
+        Func<string, bool, bool>? isPathIgnored = null)
     {
         var conflicts = new List<string>();
         if (string.IsNullOrWhiteSpace(localPath) || !Directory.Exists(localPath) || maxResults <= 0)
@@ -360,10 +366,13 @@ public sealed class SyncQueueWorker(
                 }
 
                 var fileName = Path.GetFileName(file);
-                if (!string.IsNullOrEmpty(fileName) && BisyncConflictFileRegex.IsMatch(fileName))
+                if (IsBisyncConflictFileName(fileName))
                 {
-                    var relPath = string.IsNullOrEmpty(relDir) ? fileName : $"{relDir}/{fileName}";
-                    conflicts.Add(relPath);
+                    var relPath = string.IsNullOrEmpty(relDir) ? fileName! : $"{relDir}/{fileName}";
+                    if (isPathIgnored is null || !isPathIgnored(relPath, false))
+                    {
+                        conflicts.Add(relPath);
+                    }
                 }
             }
 
@@ -413,6 +422,11 @@ public sealed class SyncQueueWorker(
                 }
 
                 var nextRelDir = string.IsNullOrEmpty(relDir) ? dirName : $"{relDir}/{dirName}";
+                if (isPathIgnored is not null && isPathIgnored(nextRelDir, true))
+                {
+                    continue;
+                }
+
                 queue.Enqueue((subDir, nextRelDir, depth + 1));
             }
         }
@@ -492,11 +506,35 @@ public sealed class SyncQueueWorker(
 
     private async Task ExecuteSyncPairAsync(Guid syncPairId, bool forceResync, CancellationToken ct)
     {
-        await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var execCt = jobCts.Token;
+        _startingPairCts[syncPairId] = jobCts;
+        try
+        {
+            await ExecuteSyncPairCoreAsync(syncPairId, forceResync, jobCts, execCt, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Pair job was explicitly stopped via StopPairJobAsync before sync log was persisted.
+        }
+        finally
+        {
+            _startingPairCts.TryRemove(syncPairId, out _);
+        }
+    }
+
+    private async Task ExecuteSyncPairCoreAsync(
+        Guid syncPairId,
+        bool forceResync,
+        CancellationTokenSource jobCts,
+        CancellationToken execCt,
+        CancellationToken workerCt)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(execCt).ConfigureAwait(false);
         var pair = await db.SyncPairs
             .Include(p => p.StorageRemote)
             .Include(p => p.IgnoreRules)
-            .FirstOrDefaultAsync(p => p.Id == syncPairId, ct)
+            .FirstOrDefaultAsync(p => p.Id == syncPairId, execCt)
             .ConfigureAwait(false);
 
         if (pair is null || !pair.IsEnabled || pair.IsPaused)
@@ -509,7 +547,7 @@ public sealed class SyncQueueWorker(
             var msg = daemonService.StartupError ?? "rclone rcd daemon is offline.";
             pair.LastStatus = SievraConstants.SyncPairStatuses.Error;
             pair.LastError = msg;
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await db.SaveChangesAsync(execCt).ConfigureAwait(false);
             logBuffer.Add(SievraConstants.LogLevels.Warn, $"Skipped sync [{pair.Name}]: {msg}");
             return;
         }
@@ -517,7 +555,7 @@ public sealed class SyncQueueWorker(
         if (!Directory.Exists(pair.LocalPath))
         {
             var msg = $"Local folder '{pair.LocalPath}' does not exist or drive is disconnected.";
-            await RecordFailureAsync(db, pair, isResync: false, msg, SievraConstants.SyncLogStatuses.Failed, ct).ConfigureAwait(false);
+            await RecordFailureAsync(db, pair, isResync: false, msg, SievraConstants.SyncLogStatuses.Failed, execCt).ConfigureAwait(false);
             return;
         }
 
@@ -528,7 +566,7 @@ public sealed class SyncQueueWorker(
                 || !Directory.Exists(pair.StorageRemote.HostDisplay))
             {
                 var msg = $"Local/USB destination '{pair.StorageRemote.HostDisplay}' is unavailable or disconnected.";
-                await RecordFailureAsync(db, pair, isResync: false, msg, SievraConstants.SyncLogStatuses.Failed, ct).ConfigureAwait(false);
+                await RecordFailureAsync(db, pair, isResync: false, msg, SievraConstants.SyncLogStatuses.Failed, execCt).ConfigureAwait(false);
                 return;
             }
         }
@@ -550,8 +588,10 @@ public sealed class SyncQueueWorker(
             enabledPresets,
             customRules);
 
+        execCt.ThrowIfCancellationRequested();
+
         var filterFilePath = await filterCompiler
-            .WriteFilterFileAtomicallyAsync(pair.Id, compiled.FilterText, ct)
+            .WriteFilterFileAtomicallyAsync(pair.Id, compiled.FilterText, execCt)
             .ConfigureAwait(false);
 
         var hashChanged = !string.Equals(pair.SavedFilterHash, compiled.Hash, StringComparison.Ordinal);
@@ -567,7 +607,7 @@ public sealed class SyncQueueWorker(
                 pair.LastStatus = SievraConstants.SyncPairStatuses.ResyncRequired;
             }
 
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await db.SaveChangesAsync(execCt).ConfigureAwait(false);
             RaisePairSyncStateChanged(pair.Id, requiresResync: true, pair.SavedFilterHash);
             logBuffer.Add(
                 SievraConstants.LogLevels.Warn,
@@ -592,7 +632,7 @@ public sealed class SyncQueueWorker(
             if (!string.IsNullOrEmpty(root) && !Directory.Exists(root))
             {
                 const string disconnectedMsg = "Local / USB target drive is disconnected or unavailable.";
-                await RecordFailureAsync(db, pair, isResync, disconnectedMsg, SievraConstants.SyncLogStatuses.Failed, ct)
+                await RecordFailureAsync(db, pair, isResync, disconnectedMsg, SievraConstants.SyncLogStatuses.Failed, execCt)
                     .ConfigureAwait(false);
                 return;
             }
@@ -605,6 +645,8 @@ public sealed class SyncQueueWorker(
             checkAccess = File.Exists(Path.Combine(pair.LocalPath, RcloneCheckAccessMarkerFile))
                 && File.Exists(Path.Combine(remoteFullPath, RcloneCheckAccessMarkerFile));
         }
+
+        execCt.ThrowIfCancellationRequested();
 
         var syncLogId = Guid.NewGuid();
         var payload = RclonePayloadBuilder.BuildSyncPayload(new SyncPayloadOptions(
@@ -637,7 +679,7 @@ public sealed class SyncQueueWorker(
         pair.LastStatus = SievraConstants.SyncPairStatuses.Syncing;
         pair.LastError = null;
         db.SyncLogs.Add(syncLog);
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await db.SaveChangesAsync(execCt).ConfigureAwait(false);
         stateNotifier.NotifyStateChanged();
 
         logBuffer.Add(
@@ -658,15 +700,13 @@ public sealed class SyncQueueWorker(
         long bytesTransferred = 0;
         RcloneJobStatus? finalStatus = null;
         var cancelled = false;
-        using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        _startingPairCts[pair.Id] = jobCts;
 
         try
         {
             var startJobResult = await rcClient.StartAsyncSyncJobAsync(payload.Endpoint, payload.Body, jobCts.Token).ConfigureAwait(false);
             if (startJobResult.IsFailure)
             {
-                await FinalizeSyncLogFailureAsync(db, pair, syncLog, startJobResult.Error!.Message, SievraConstants.SyncLogStatuses.Failed, ct)
+                await FinalizeSyncLogFailureAsync(db, pair, syncLog, startJobResult.Error!.Message, SievraConstants.SyncLogStatuses.Failed, workerCt)
                     .ConfigureAwait(false);
                 return;
             }
@@ -787,6 +827,9 @@ public sealed class SyncQueueWorker(
             return;
         }
 
+        var currentIsBisync = string.Equals(pair.Direction, SievraConstants.SyncDirections.Bisync, StringComparison.OrdinalIgnoreCase);
+        var switchedToBisyncMidSync = !isBisync && currentIsBisync;
+
         syncLog.FinishedUtc = clock.UtcNow;
         syncLog.FilesTransferred = filesTransferred;
         syncLog.BytesTransferred = bytesTransferred;
@@ -797,7 +840,7 @@ public sealed class SyncQueueWorker(
             syncLog.Message = "Sync job cancelled by user.";
             pair.LastStatus = pair.IsPaused
                 ? SievraConstants.SyncPairStatuses.Paused
-                : (pair.RequiresResync && isBisync
+                : (pair.RequiresResync && currentIsBisync
                     ? SievraConstants.SyncPairStatuses.ResyncRequired
                     : SievraConstants.SyncPairStatuses.Pending);
             pair.LastError = null;
@@ -805,13 +848,35 @@ public sealed class SyncQueueWorker(
         }
         else if (finalStatus is { Success: true })
         {
-            var conflictFiles = isBisync ? DetectBisyncConflictFiles(pair.LocalPath) : [];
+            var conflictFiles = isBisync
+                ? DetectBisyncConflictFiles(
+                    pair.LocalPath,
+                    isPathIgnored: (relPath, isDir) => filterCompiler.EvaluatePath(compiled, relPath, isDir).IsIgnored)
+                : [];
             pair.LastSyncedUtc = clock.UtcNow;
-            pair.RequiresResync = false;
-            pair.SavedFilterHash = compiled.Hash;
+            if (switchedToBisyncMidSync)
+            {
+                pair.RequiresResync = true;
+            }
+            else
+            {
+                pair.RequiresResync = false;
+                pair.SavedFilterHash = compiled.Hash;
+            }
+
             dirtyPathTracker.ClearPair(pair.Id);
 
-            if (conflictFiles.Count > 0)
+            if (switchedToBisyncMidSync)
+            {
+                syncLog.Status = SievraConstants.SyncLogStatuses.Success;
+                syncLog.Message = $"Completed ({filesTransferred} files, {FormatBytes(bytesTransferred)}); direction switched to bisync mid-sync (--resync required).";
+                pair.LastStatus = SievraConstants.SyncPairStatuses.ResyncRequired;
+                pair.LastError = null;
+                logBuffer.Add(
+                    SievraConstants.LogLevels.Warn,
+                    $"Sync [{pair.Name}] completed, but direction switched to bisync mid-sync — preserving --resync requirement.");
+            }
+            else if (conflictFiles.Count > 0)
             {
                 var preview = string.Join(", ", conflictFiles.Take(3));
                 if (conflictFiles.Count > 3)
@@ -845,7 +910,7 @@ public sealed class SyncQueueWorker(
             syncLog.Status = isConflict ? SievraConstants.SyncLogStatuses.Conflict : SievraConstants.SyncLogStatuses.Failed;
             syncLog.Message = errMsg;
 
-            if (needsResync && isBisync)
+            if ((needsResync || pair.RequiresResync) && currentIsBisync)
             {
                 pair.RequiresResync = true;
                 pair.LastStatus = SievraConstants.SyncPairStatuses.ResyncRequired;

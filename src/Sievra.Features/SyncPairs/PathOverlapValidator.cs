@@ -95,7 +95,25 @@ public static class PathOverlapValidator
             return false;
         }
 
-        var normalized = relativePath.Replace('\\', '/');
+        if (relativePath.IndexOfAny(['\0', ':', '*', '?', '"', '<', '>', '|']) >= 0)
+        {
+            return true;
+        }
+
+        var trimmedRaw = relativePath.Trim();
+        if (trimmedRaw.StartsWith(@"\\", StringComparison.Ordinal)
+            || trimmedRaw.StartsWith("//", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var normalized = trimmedRaw.Replace('\\', '/');
+        var trimmedNormalized = normalized.Trim('/');
+        if (!string.IsNullOrEmpty(trimmedNormalized) && Path.IsPathRooted(trimmedNormalized))
+        {
+            return true;
+        }
+
         foreach (var segment in normalized.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             var trimmed = segment.Trim();

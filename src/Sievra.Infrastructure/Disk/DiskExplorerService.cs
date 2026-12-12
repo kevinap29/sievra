@@ -1,7 +1,7 @@
-using System.Text.RegularExpressions;
 using Sievra.Contracts;
 using Sievra.Contracts.DiskExplorer;
 using Sievra.Contracts.IgnoreRules;
+using Sievra.Infrastructure.Sync;
 using Sievra.Shared.Kernel.Primitives;
 
 namespace Sievra.Infrastructure.Disk;
@@ -26,10 +26,6 @@ public interface IDiskExplorerService
 
 public sealed class DiskExplorerService : IDiskExplorerService
 {
-    private static readonly Regex BisyncConflictFileRegex = new(
-        @"\.conflict\d*(?:\.|$)",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-
     public IReadOnlyList<DriveInfoDto> GetReadyDrives()
     {
         var drives = new List<DriveInfoDto>();
@@ -250,7 +246,7 @@ public sealed class DiskExplorerService : IDiskExplorerService
         }
 
         // Priority 4: Conflict marker (.conflict*)
-        if (!isDirectory && BisyncConflictFileRegex.IsMatch(name))
+        if (!isDirectory && SyncQueueWorker.IsBisyncConflictFileName(name))
         {
             return (SievraConstants.FileItemStatuses.Conflict, null);
         }

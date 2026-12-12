@@ -180,6 +180,11 @@ public sealed class BrowseRemoteFoldersHandler(
 
     public static string? ResolveSafeLocalPath(string basePath, string relativeSubPath)
     {
+        if (PathOverlapValidator.HasTraversalSegments(relativeSubPath))
+        {
+            return null;
+        }
+
         var trimmedBase = basePath.Trim();
         if (trimmedBase.Length == 2 && char.IsLetter(trimmedBase[0]) && trimmedBase[1] == ':')
         {
@@ -191,9 +196,10 @@ public sealed class BrowseRemoteFoldersHandler(
             ? rawFullBase.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             : rawFullBase;
 
-        var combined = string.IsNullOrWhiteSpace(relativeSubPath)
+        var cleanedRelative = (relativeSubPath ?? string.Empty).Replace('\\', '/').Trim('/');
+        var combined = string.IsNullOrWhiteSpace(cleanedRelative)
             ? fullBase
-            : Path.GetFullPath(Path.Combine(fullBase, relativeSubPath.Replace('/', Path.DirectorySeparatorChar)));
+            : Path.GetFullPath(Path.Combine(fullBase, cleanedRelative.Replace('/', Path.DirectorySeparatorChar)));
 
         if (string.Equals(combined, fullBase, StringComparison.OrdinalIgnoreCase))
         {

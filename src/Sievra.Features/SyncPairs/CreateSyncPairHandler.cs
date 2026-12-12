@@ -56,7 +56,7 @@ public sealed class CreateSyncPairHandler(
         {
             return Result<SyncPairDto>.Failure(
                 SievraConstants.ErrorCodes.ValidationFailed,
-                "Remote subfolder path cannot contain '.' or '..' traversal segments.");
+                "Remote subfolder path must be relative and cannot contain traversal segments, drive qualifiers, or invalid characters.");
         }
 
         if (!PathOverlapValidator.TryNormalizePath(request.LocalPath, out var normalizedLocalPath))
@@ -85,10 +85,11 @@ public sealed class CreateSyncPairHandler(
         }
 
         var normalizedRemoteSubPath = (request.RemoteSubPath ?? string.Empty).Replace('\\', '/').Trim('/');
+        string? targetRemoteFullPath = null;
         if (string.Equals(remote.ProviderType, SievraConstants.ProviderTypes.Local, StringComparison.OrdinalIgnoreCase)
             && !string.IsNullOrWhiteSpace(remote.HostDisplay))
         {
-            var targetRemoteFullPath = RclonePayloadBuilder.BuildRemoteFullPath(
+            targetRemoteFullPath = RclonePayloadBuilder.BuildRemoteFullPath(
                 remote.RcloneRemoteName,
                 remote.ProviderType,
                 remote.HostDisplay,
@@ -106,14 +107,51 @@ public sealed class CreateSyncPairHandler(
 
         var existingPairs = await db.SyncPairs
             .AsNoTracking()
-            .Select(p => new ValueTuple<string, string>(p.Name, p.LocalPath))
+            .Select(p => new
+            {
+                p.Name,
+                p.LocalPath,
+                p.RemoteSubPath,
+                ProviderType = p.StorageRemote.ProviderType,
+                HostDisplay = p.StorageRemote.HostDisplay,
+                RcloneRemoteName = p.StorageRemote.RcloneRemoteName
+            })
             .ToListAsync(ct)
             .ConfigureAwait(false);
 
-        var overlapValidation = PathOverlapValidator.ValidateNoOverlap(normalizedLocalPath, existingPairs);
+        var protectedExistingPaths = new List<(string Name, string LocalPath)>(existingPairs.Count * 2);
+        foreach (var existing in existingPairs)
+        {
+            protectedExistingPaths.Add((existing.Name, existing.LocalPath));
+
+            if (string.Equals(existing.ProviderType, SievraConstants.ProviderTypes.Local, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(existing.HostDisplay)
+                && !PathOverlapValidator.HasTraversalSegments(existing.RemoteSubPath))
+            {
+                var existingDestPath = RclonePayloadBuilder.BuildRemoteFullPath(
+                    existing.RcloneRemoteName,
+                    existing.ProviderType,
+                    existing.HostDisplay,
+                    existing.RemoteSubPath);
+                protectedExistingPaths.Add(($"{existing.Name} (Local/USB destination)", existingDestPath));
+            }
+        }
+
+        var overlapValidation = PathOverlapValidator.ValidateNoOverlap(normalizedLocalPath, protectedExistingPaths);
         if (overlapValidation.IsFailure)
         {
             return Result<SyncPairDto>.Failure(overlapValidation.Error!);
+        }
+
+        if (targetRemoteFullPath is not null)
+        {
+            var remoteDestOverlap = PathOverlapValidator.ValidateNoOverlap(targetRemoteFullPath, protectedExistingPaths);
+            if (remoteDestOverlap.IsFailure)
+            {
+                return Result<SyncPairDto>.Failure(
+                    SievraConstants.ErrorCodes.ConflictOverlap,
+                    $"Local/USB destination '{targetRemoteFullPath}' cannot overlap existing sync pair path: {remoteDestOverlap.Error!.Message}");
+            }
         }
 
         var folderName = Path.GetFileName(normalizedLocalPath);

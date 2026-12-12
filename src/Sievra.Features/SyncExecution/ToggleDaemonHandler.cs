@@ -25,9 +25,11 @@ public sealed class ToggleDaemonHandler(
             }
 
             await syncOrchestrator.StartAsync(ct).ConfigureAwait(false);
+            await watcherCoordinator.RefreshWatchersAsync(ct).ConfigureAwait(false);
         }
         else
         {
+            await watcherCoordinator.StopAllWatchersAsync(ct).ConfigureAwait(false);
             await syncOrchestrator.StopAsync(ct).ConfigureAwait(false);
             await daemonService.StopAsync(ct).ConfigureAwait(false);
         }

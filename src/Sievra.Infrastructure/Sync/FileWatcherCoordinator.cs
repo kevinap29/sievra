@@ -15,6 +15,7 @@ public interface IFileWatcherCoordinator : IDisposable, IAsyncDisposable
     int DebounceSecondsRemaining { get; }
 
     Task RefreshWatchersAsync(CancellationToken ct = default);
+    Task StopAllWatchersAsync(CancellationToken ct = default) => Task.CompletedTask;
     void RemoveWatcher(Guid syncPairId);
     void UpdatePairSyncState(Guid syncPairId, bool requiresResync, string? savedFilterHash);
 }
@@ -136,6 +137,22 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
         if (_watchers.TryRemove(syncPairId, out var state))
         {
             state.Dispose();
+        }
+    }
+
+    public async Task StopAllWatchersAsync(CancellationToken ct = default)
+    {
+        await _refreshLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            foreach (var id in _watchers.Keys.ToList())
+            {
+                RemoveWatcher(id);
+            }
+        }
+        finally
+        {
+            _refreshLock.Release();
         }
     }
 

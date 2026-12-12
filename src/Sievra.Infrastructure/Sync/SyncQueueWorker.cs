@@ -1,0 +1,681 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.Json;
+using System.Threading.Channels;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Sievra.Contracts;
+using Sievra.Contracts.Platform;
+using Sievra.Contracts.SyncExecution;
+using Sievra.Infrastructure.Filtering;
+using Sievra.Infrastructure.Persistence;
+using Sievra.Infrastructure.Rclone;
+using Sievra.Shared.Kernel.Abstractions;
+using Sievra.Shared.Kernel.Paths;
+using Sievra.Shared.Kernel.Primitives;
+
+namespace Sievra.Infrastructure.Sync;
+
+public sealed record SyncWorkItem(Guid SyncPairId, bool ForceResync);
+
+public sealed record PairSyncStateChangedEventArgs(
+    Guid SyncPairId,
+    bool RequiresResync,
+    string? SavedFilterHash);
+
+public interface ISyncOrchestrator : IDisposable, IAsyncDisposable
+{
+    int QueueCount { get; }
+    ActiveTransferDto? ActiveTransfer { get; }
+
+    event Action<PairSyncStateChangedEventArgs>? PairSyncStateChanged;
+
+    Task<Result> EnqueueAsync(Guid syncPairId, bool forceResync = false, CancellationToken ct = default);
+    Task<Result> StopPairJobAsync(Guid syncPairId, CancellationToken ct = default);
+    Task StartAsync(CancellationToken ct = default);
+    Task StopAsync(CancellationToken ct = default);
+}
+
+public sealed class SyncQueueWorker(
+    IDbContextFactory<AppDbContext> dbContextFactory,
+    AppPaths appPaths,
+    ISystemClock clock,
+    IGitignoreToRcloneCompiler filterCompiler,
+    IRcloneDaemonService daemonService,
+    IRcloneRcClient rcClient,
+    IDirtyPathTracker dirtyPathTracker,
+    IDaemonLogBuffer logBuffer,
+    IDaemonStateNotifier stateNotifier,
+    ILogger<SyncQueueWorker> logger) : ISyncOrchestrator
+{
+    private readonly Channel<SyncWorkItem> _channel = Channel.CreateUnbounded<SyncWorkItem>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+
+    private readonly ConcurrentDictionary<Guid, bool> _queuedPairs = new();
+    private readonly Lock _activeLock = new();
+
+    private CancellationTokenSource? _workerCts;
+    private Task? _workerTask;
+
+    private ActiveTransferDto? _activeTransfer;
+    private Guid? _activePairId;
+    private long? _activeJobId;
+    private CancellationTokenSource? _activeJobCts;
+
+    public event Action<PairSyncStateChangedEventArgs>? PairSyncStateChanged;
+
+    public int QueueCount => _queuedPairs.Count;
+
+    public ActiveTransferDto? ActiveTransfer
+    {
+        get
+        {
+            lock (_activeLock)
+            {
+                return _activeTransfer;
+            }
+        }
+    }
+
+    public Task StartAsync(CancellationToken ct = default)
+    {
+        if (_workerTask is not null && !_workerTask.IsCompleted)
+        {
+            return Task.CompletedTask;
+        }
+
+        _workerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _workerTask = Task.Run(() => ProcessQueueLoopAsync(_workerCts.Token), CancellationToken.None);
+        return Task.CompletedTask;
+    }
+
+    public async Task StopAsync(CancellationToken ct = default)
+    {
+        CancellationTokenSource? jobCts;
+        long? activeJobId;
+        lock (_activeLock)
+        {
+            jobCts = _activeJobCts;
+            activeJobId = _activeJobId;
+        }
+
+        if (activeJobId.HasValue)
+        {
+            try
+            {
+                await rcClient.StopJobAsync(activeJobId.Value, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore stop errors during shutdown.
+            }
+        }
+
+        if (jobCts is not null)
+        {
+            try
+            {
+                await jobCts.CancelAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore disposal race.
+            }
+        }
+
+        if (_workerCts is not null)
+        {
+            await _workerCts.CancelAsync().ConfigureAwait(false);
+            if (_workerTask is not null)
+            {
+                try
+                {
+                    await _workerTask.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Expected on shutdown.
+                }
+            }
+
+            _workerCts.Dispose();
+            _workerCts = null;
+            _workerTask = null;
+        }
+    }
+
+    public Task<Result> EnqueueAsync(Guid syncPairId, bool forceResync = false, CancellationToken ct = default)
+    {
+        var alreadyQueued = false;
+        _queuedPairs.AddOrUpdate(
+            syncPairId,
+            _ => forceResync,
+            (_, existingForce) =>
+            {
+                alreadyQueued = true;
+                return existingForce || forceResync;
+            });
+
+        if (!alreadyQueued)
+        {
+            if (!_channel.Writer.TryWrite(new SyncWorkItem(syncPairId, forceResync)))
+            {
+                _queuedPairs.TryRemove(syncPairId, out _);
+                return Task.FromResult(Result.Failure(SievraConstants.ErrorCodes.RcloneError, "Sync queue is closed."));
+            }
+        }
+
+        stateNotifier.NotifyStateChanged();
+        return Task.FromResult(Result.Success());
+    }
+
+    public async Task<Result> StopPairJobAsync(Guid syncPairId, CancellationToken ct = default)
+    {
+        _queuedPairs.TryRemove(syncPairId, out _);
+
+        long? jobIdToStop = null;
+        CancellationTokenSource? jobCts = null;
+
+        lock (_activeLock)
+        {
+            if (_activePairId == syncPairId)
+            {
+                jobIdToStop = _activeJobId;
+                jobCts = _activeJobCts;
+            }
+        }
+
+        if (jobIdToStop.HasValue)
+        {
+            logBuffer.Add(SievraConstants.LogLevels.Warn, $"Cancelling active sync job #{jobIdToStop.Value} for pair {syncPairId:D}...");
+            var stopResult = await rcClient.StopJobAsync(jobIdToStop.Value, ct).ConfigureAwait(false);
+            if (jobCts is not null)
+            {
+                try { await jobCts.CancelAsync().ConfigureAwait(false); } catch { /* ignore */ }
+            }
+
+            stateNotifier.NotifyStateChanged();
+            return stopResult;
+        }
+
+        stateNotifier.NotifyStateChanged();
+        return Result.Success();
+    }
+
+    public void Dispose()
+    {
+        lock (_activeLock)
+        {
+            try { _activeJobCts?.Cancel(); } catch { /* ignore */ }
+        }
+
+        try { _workerCts?.Cancel(); } catch { /* ignore */ }
+        _workerCts?.Dispose();
+        _workerCts = null;
+        _workerTask = null;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopAsync(CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private async Task ProcessQueueLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var item in _channel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                var forceResync = item.ForceResync;
+                if (_queuedPairs.TryRemove(item.SyncPairId, out var latestForce))
+                {
+                    forceResync |= latestForce;
+                }
+                else
+                {
+                    // Item was cancelled before dequeue.
+                    stateNotifier.NotifyStateChanged();
+                    continue;
+                }
+
+                try
+                {
+                    await ExecuteSyncPairAsync(item.SyncPairId, forceResync, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Unhandled exception executing sync for pair {PairId}.", item.SyncPairId);
+                    logBuffer.Add(SievraConstants.LogLevels.Error, $"Sync worker exception for {item.SyncPairId:D}: {ex.Message}");
+                }
+                finally
+                {
+                    ClearActiveTransfer();
+                    stateNotifier.NotifyStateChanged();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Worker stopped cleanly.
+        }
+    }
+
+    private async Task ExecuteSyncPairAsync(Guid syncPairId, bool forceResync, CancellationToken ct)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var pair = await db.SyncPairs
+            .Include(p => p.StorageRemote)
+            .Include(p => p.IgnoreRules)
+            .FirstOrDefaultAsync(p => p.Id == syncPairId, ct)
+            .ConfigureAwait(false);
+
+        if (pair is null || !pair.IsEnabled || pair.IsPaused)
+        {
+            return;
+        }
+
+        if (!daemonService.IsRunning)
+        {
+            var msg = daemonService.StartupError ?? "rclone rcd daemon is offline.";
+            pair.LastStatus = SievraConstants.SyncPairStatuses.Error;
+            pair.LastError = msg;
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            logBuffer.Add(SievraConstants.LogLevels.Warn, $"Skipped sync [{pair.Name}]: {msg}");
+            return;
+        }
+
+        if (!Directory.Exists(pair.LocalPath))
+        {
+            var msg = $"Local folder '{pair.LocalPath}' does not exist or drive is disconnected.";
+            await RecordFailureAsync(db, pair, isResync: false, msg, SievraConstants.SyncLogStatuses.Failed, ct).ConfigureAwait(false);
+            return;
+        }
+
+        // Drive-presence guard for Local / USB remote destinations
+        if (string.Equals(pair.StorageRemote.ProviderType, SievraConstants.ProviderTypes.Local, StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(pair.StorageRemote.HostDisplay)
+                || !Directory.Exists(pair.StorageRemote.HostDisplay))
+            {
+                var msg = $"Local/USB destination '{pair.StorageRemote.HostDisplay}' is unavailable or disconnected.";
+                await RecordFailureAsync(db, pair, isResync: false, msg, SievraConstants.SyncLogStatuses.Failed, ct).ConfigureAwait(false);
+                return;
+            }
+        }
+
+        var enabledTypes = ParseEnabledIgnoreTypes(pair.EnabledIgnoreTypesJson);
+        var enabledPresets = pair.IgnoreRules
+            .Where(r => r.IsActive && r.Source == SievraConstants.IgnoreRuleSources.Preset)
+            .Select(r => r.Pattern)
+            .ToList();
+        var customRules = pair.IgnoreRules
+            .Where(r => r.IsActive && r.Source == SievraConstants.IgnoreRuleSources.Manual)
+            .Select(r => r.Pattern)
+            .ToList();
+
+        var compiled = filterCompiler.Compile(
+            pair.LocalPath,
+            pair.AutoWatchIgnoreFiles,
+            enabledTypes,
+            enabledPresets,
+            customRules);
+
+        var filterFilePath = await filterCompiler
+            .WriteFilterFileAtomicallyAsync(pair.Id, compiled.FilterText, ct)
+            .ConfigureAwait(false);
+
+        var hashChanged = !string.Equals(pair.SavedFilterHash, compiled.Hash, StringComparison.Ordinal);
+        var isBisync = string.Equals(pair.Direction, SievraConstants.SyncDirections.Bisync, StringComparison.OrdinalIgnoreCase);
+        var needsResyncConfirmation = isBisync && (pair.RequiresResync || hashChanged);
+
+        // Safety guard: NEVER silently auto-promote to --resync without explicit user confirmation.
+        if (needsResyncConfirmation && !forceResync)
+        {
+            pair.RequiresResync = true;
+            if (!pair.IsPaused)
+            {
+                pair.LastStatus = SievraConstants.SyncPairStatuses.ResyncRequired;
+            }
+
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            RaisePairSyncStateChanged(pair.Id, requiresResync: true, pair.SavedFilterHash);
+            logBuffer.Add(
+                SievraConstants.LogLevels.Warn,
+                $"Skipped automatic sync for [{pair.Name}]: --resync confirmation required.");
+            stateNotifier.NotifyStateChanged();
+            return;
+        }
+
+        var isResync = isBisync && forceResync;
+
+        var payload = RclonePayloadBuilder.BuildSyncPayload(new SyncPayloadOptions(
+            SyncPairId: pair.Id,
+            LocalPath: pair.LocalPath,
+            RcloneRemoteName: pair.StorageRemote.RcloneRemoteName,
+            ProviderType: pair.StorageRemote.ProviderType,
+            HostDisplay: pair.StorageRemote.HostDisplay,
+            RemoteSubPath: pair.RemoteSubPath,
+            Direction: pair.Direction,
+            ConflictPolicy: pair.ConflictPolicy,
+            InitialResyncMode: pair.InitialResyncMode,
+            IsResync: isResync,
+            FilterFilePath: filterFilePath,
+            BisyncWorkDir: appPaths.BisyncWorkDir,
+            CheckAccess: string.Equals(pair.StorageRemote.ProviderType, SievraConstants.ProviderTypes.Local, StringComparison.OrdinalIgnoreCase)));
+
+        if (string.Equals(pair.StorageRemote.ProviderType, SievraConstants.ProviderTypes.Local, StringComparison.OrdinalIgnoreCase)
+            && !Directory.Exists(payload.RemoteFullPath))
+        {
+            Directory.CreateDirectory(payload.RemoteFullPath);
+        }
+
+        var syncLog = new SyncLog
+        {
+            Id = Guid.NewGuid(),
+            SyncPairId = pair.Id,
+            Direction = pair.Direction,
+            IsResync = isResync,
+            StartedUtc = clock.UtcNow,
+            Status = SievraConstants.SyncLogStatuses.Failed,
+            Message = "In progress"
+        };
+
+        pair.LastStatus = SievraConstants.SyncPairStatuses.Syncing;
+        pair.LastError = null;
+        db.SyncLogs.Add(syncLog);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        stateNotifier.NotifyStateChanged();
+
+        logBuffer.Add(
+            SievraConstants.LogLevels.Info,
+            $"POST {payload.Endpoint} [{pair.Name}] -> {payload.RemoteFullPath} (resync={isResync}, _async=true)");
+
+        var startJobResult = await rcClient.StartAsyncSyncJobAsync(payload.Endpoint, payload.Body, ct).ConfigureAwait(false);
+        if (startJobResult.IsFailure)
+        {
+            await FinalizeSyncLogFailureAsync(db, pair, syncLog, startJobResult.Error!.Message, SievraConstants.SyncLogStatuses.Failed, ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var jobId = startJobResult.Value;
+        using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        SetActiveTransfer(pair.Id, pair.Name, jobId, jobCts, 0, "0 B/s", 0, 0, null);
+        stateNotifier.NotifyStateChanged();
+
+        int filesTransferred = 0;
+        long bytesTransferred = 0;
+        RcloneJobStatus? finalStatus = null;
+        var cancelled = false;
+
+        try
+        {
+            while (!jobCts.Token.IsCancellationRequested)
+            {
+                await Task.Delay(750, jobCts.Token).ConfigureAwait(false);
+
+                var statsResult = await rcClient.GetCoreStatsAsync(payload.GroupName, jobCts.Token).ConfigureAwait(false);
+                if (statsResult.IsSuccess && statsResult.Value is not null)
+                {
+                    var stats = statsResult.Value;
+                    filesTransferred = Math.Max(filesTransferred, stats.Transfers);
+                    bytesTransferred = Math.Max(bytesTransferred, stats.Bytes);
+                    var pct = stats.TotalBytes > 0
+                        ? (int)Math.Clamp(Math.Round((double)stats.Bytes / stats.TotalBytes * 100d), 0, 100)
+                        : 0;
+
+                    SetActiveTransfer(
+                        pair.Id,
+                        pair.Name,
+                        jobId,
+                        jobCts,
+                        pct,
+                        FormatSpeed(stats.SpeedBytesPerSecond),
+                        stats.Bytes,
+                        stats.TotalBytes,
+                        stats.CurrentFile);
+                    stateNotifier.NotifyStateChanged();
+                }
+
+                var statusResult = await rcClient.GetJobStatusAsync(jobId, jobCts.Token).ConfigureAwait(false);
+                if (statusResult.IsFailure)
+                {
+                    finalStatus = new RcloneJobStatus(jobId, true, false, statusResult.Error!.Message, 0);
+                    break;
+                }
+
+                if (statusResult.Value!.Finished)
+                {
+                    finalStatus = statusResult.Value;
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+        }
+
+        // Reload fresh entity state before final save to avoid stale state
+        await db.Entry(pair).ReloadAsync(CancellationToken.None).ConfigureAwait(false);
+
+        syncLog.FinishedUtc = clock.UtcNow;
+        syncLog.FilesTransferred = filesTransferred;
+        syncLog.BytesTransferred = bytesTransferred;
+
+        if (cancelled)
+        {
+            syncLog.Status = SievraConstants.SyncLogStatuses.Cancelled;
+            syncLog.Message = "Sync job cancelled by user.";
+            pair.LastStatus = pair.IsPaused ? SievraConstants.SyncPairStatuses.Paused : SievraConstants.SyncPairStatuses.Pending;
+            pair.LastError = null;
+            logBuffer.Add(SievraConstants.LogLevels.Warn, $"Sync [{pair.Name}] cancelled.");
+        }
+        else if (finalStatus is { Success: true })
+        {
+            syncLog.Status = SievraConstants.SyncLogStatuses.Success;
+            syncLog.Message = $"Completed ({filesTransferred} files, {FormatBytes(bytesTransferred)})";
+            pair.LastStatus = SievraConstants.SyncPairStatuses.Synced;
+            pair.LastError = null;
+            pair.LastSyncedUtc = clock.UtcNow;
+            pair.RequiresResync = false;
+            pair.SavedFilterHash = compiled.Hash;
+            dirtyPathTracker.ClearPair(pair.Id);
+            logBuffer.Add(SievraConstants.LogLevels.Info, $"Sync [{pair.Name}] -> {payload.RemoteFullPath} completed ({filesTransferred} files).");
+        }
+        else
+        {
+            var errMsg = finalStatus?.Error ?? "Unknown rclone sync error.";
+            var isConflict = errMsg.Contains("conflict", StringComparison.OrdinalIgnoreCase);
+            var needsResync = errMsg.Contains("resync", StringComparison.OrdinalIgnoreCase);
+
+            syncLog.Status = isConflict ? SievraConstants.SyncLogStatuses.Conflict : SievraConstants.SyncLogStatuses.Failed;
+            syncLog.Message = errMsg;
+
+            if (needsResync && isBisync)
+            {
+                pair.RequiresResync = true;
+                pair.LastStatus = SievraConstants.SyncPairStatuses.ResyncRequired;
+            }
+            else
+            {
+                pair.LastStatus = isConflict ? SievraConstants.SyncPairStatuses.Conflict : SievraConstants.SyncPairStatuses.Error;
+            }
+
+            pair.LastError = errMsg;
+            logBuffer.Add(SievraConstants.LogLevels.Error, $"Sync [{pair.Name}] failed: {errMsg}");
+        }
+
+        await db.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);
+        RaisePairSyncStateChanged(pair.Id, pair.RequiresResync, pair.SavedFilterHash);
+        await PruneOldSyncLogsAsync(db, pair.Id, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private void RaisePairSyncStateChanged(Guid syncPairId, bool requiresResync, string? savedFilterHash)
+    {
+        var handlers = PairSyncStateChanged;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        var args = new PairSyncStateChangedEventArgs(syncPairId, requiresResync, savedFilterHash);
+        foreach (var handler in handlers.GetInvocationList().Cast<Action<PairSyncStateChangedEventArgs>>())
+        {
+            try
+            {
+                handler(args);
+            }
+            catch
+            {
+                // Isolate subscriber exceptions from worker loop.
+            }
+        }
+    }
+
+    private async Task RecordFailureAsync(
+        AppDbContext db,
+        SyncPair pair,
+        bool isResync,
+        string message,
+        string logStatus,
+        CancellationToken ct)
+    {
+        var now = clock.UtcNow;
+        var syncLog = new SyncLog
+        {
+            Id = Guid.NewGuid(),
+            SyncPairId = pair.Id,
+            Direction = pair.Direction,
+            IsResync = isResync,
+            StartedUtc = now,
+            FinishedUtc = now,
+            Status = logStatus,
+            Message = message
+        };
+
+        pair.LastStatus = SievraConstants.SyncPairStatuses.Error;
+        pair.LastError = message;
+        db.SyncLogs.Add(syncLog);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await PruneOldSyncLogsAsync(db, pair.Id, ct).ConfigureAwait(false);
+        logBuffer.Add(SievraConstants.LogLevels.Error, $"Sync [{pair.Name}] failed: {message}");
+    }
+
+    private async Task FinalizeSyncLogFailureAsync(
+        AppDbContext db,
+        SyncPair pair,
+        SyncLog syncLog,
+        string message,
+        string logStatus,
+        CancellationToken ct)
+    {
+        syncLog.FinishedUtc = clock.UtcNow;
+        syncLog.Status = logStatus;
+        syncLog.Message = message;
+        pair.LastStatus = SievraConstants.SyncPairStatuses.Error;
+        pair.LastError = message;
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await PruneOldSyncLogsAsync(db, pair.Id, ct).ConfigureAwait(false);
+        logBuffer.Add(SievraConstants.LogLevels.Error, $"Sync [{pair.Name}] start failed: {message}");
+    }
+
+    private static async Task PruneOldSyncLogsAsync(AppDbContext db, Guid syncPairId, CancellationToken ct)
+    {
+        var oldLogIds = await db.SyncLogs
+            .AsNoTracking()
+            .Where(l => l.SyncPairId == syncPairId)
+            .OrderByDescending(l => l.StartedUtc)
+            .Skip(SievraConstants.MaxSyncLogsPerPair)
+            .Select(l => l.Id)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+        if (oldLogIds.Count > 0)
+        {
+            await db.SyncLogs
+                .Where(l => oldLogIds.Contains(l.Id))
+                .ExecuteDeleteAsync(ct)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private void SetActiveTransfer(
+        Guid pairId,
+        string pairName,
+        long jobId,
+        CancellationTokenSource jobCts,
+        int percentage,
+        string speedDisplay,
+        long bytesTransferred,
+        long totalBytes,
+        string? currentFile)
+    {
+        lock (_activeLock)
+        {
+            _activePairId = pairId;
+            _activeJobId = jobId;
+            _activeJobCts = jobCts;
+            _activeTransfer = new ActiveTransferDto(
+                pairId,
+                pairName,
+                jobId,
+                percentage,
+                speedDisplay,
+                bytesTransferred,
+                totalBytes,
+                currentFile);
+        }
+    }
+
+    private void ClearActiveTransfer()
+    {
+        lock (_activeLock)
+        {
+            _activePairId = null;
+            _activeJobId = null;
+            _activeJobCts = null;
+            _activeTransfer = null;
+        }
+    }
+
+    private static IReadOnlyList<string> ParseEnabledIgnoreTypes(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<List<string>>(json) ?? [.. SievraConstants.SupportedIgnoreFiles];
+        }
+        catch
+        {
+            return SievraConstants.SupportedIgnoreFiles;
+        }
+    }
+
+    private static string FormatSpeed(double bytesPerSec)
+    {
+        if (bytesPerSec <= 0)
+        {
+            return "0 B/s";
+        }
+
+        return $"{FormatBytes((long)bytesPerSec)}/s";
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        double value = bytes;
+        var idx = 0;
+        while (value >= 1024 && idx < units.Length - 1)
+        {
+            value /= 1024;
+            idx++;
+        }
+
+        return string.Create(CultureInfo.InvariantCulture, $"{value:0.#} {units[idx]}");
+    }
+}

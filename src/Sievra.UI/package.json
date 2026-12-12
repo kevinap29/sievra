@@ -1,0 +1,14 @@
+{
+  "name": "sievra-ui",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Offline Tailwind CSS v4 build pipeline for Sievra.UI Razor Class Library",
+  "scripts": {
+    "build": "tailwindcss -i ./Styles/app.css -o ./wwwroot/css/app.css --minify",
+    "watch": "tailwindcss -i ./Styles/app.css -o ./wwwroot/css/app.css --watch"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.1.11",
+    "tailwindcss": "^4.1.11"
+  }
+}

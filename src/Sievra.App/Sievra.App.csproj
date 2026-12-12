@@ -1,0 +1,88 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0-windows10.0.19041.0</TargetFrameworks>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>Sievra.App</RootNamespace>
+    <UseMaui>true</UseMaui>
+    <SingleProject>true</SingleProject>
+    <EnableDefaultCssItems>false</EnableDefaultCssItems>
+
+    <!-- Custom WinUI 3 entry point for VelopackApp.Build().Run() -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+
+    <!-- Display name & identity -->
+    <ApplicationTitle>Sievra</ApplicationTitle>
+    <ApplicationId>com.sievra.desktop</ApplicationId>
+    <ApplicationDisplayVersion>1.0.0</ApplicationDisplayVersion>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationIcon>Platforms\Windows\appicon.ico</ApplicationIcon>
+
+    <!-- Optional Velopack update feed URL baked at build/publish time -->
+    <SievraUpdateFeedUrl Condition="'$(SievraUpdateFeedUrl)' == ''"></SievraUpdateFeedUrl>
+
+    <!-- Windows Unpackaged Desktop -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.19041.0</SupportedOSPlatformVersion>
+    <TargetPlatformMinVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.19041.0</TargetPlatformMinVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="Sievra.UpdateFeedUrl" Value="$(SievraUpdateFeedUrl)" />
+  </ItemGroup>
+
+  <!-- Multi-resolution Windows app icon copied for runtime WinUI 3 AppWindow.SetIcon -->
+  <ItemGroup>
+    <Content Include="Platforms\Windows\appicon.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.110" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Maui" Version="10.0.110" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.16" />
+    <PackageReference Include="Velopack" Version="0.0.1298" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sievra.Shared.Kernel\Sievra.Shared.Kernel.csproj" />
+    <ProjectReference Include="..\Sievra.Contracts\Sievra.Contracts.csproj" />
+    <ProjectReference Include="..\Sievra.Infrastructure\Sievra.Infrastructure.csproj" />
+    <ProjectReference Include="..\Sievra.Features\Sievra.Features.csproj" />
+    <ProjectReference Include="..\Sievra.UI\Sievra.UI.csproj" />
+  </ItemGroup>
+
+  <!-- Bundled isolated rclone.exe sidecar (fetched via scripts/fetch-rclone.ps1) -->
+  <ItemGroup Condition="Exists('tools\rclone\rclone.exe')">
+    <Content Include="tools\rclone\rclone.exe">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <!-- Auto-fetch bundled rclone.exe during publish or when -p:AutoFetchRclone=true -->
+  <Target Name="EnsureBundledRclone" BeforeTargets="AssignTargetPaths">
+    <PropertyGroup>
+      <_BundledRclonePath>$(MSBuildProjectDirectory)\tools\rclone\rclone.exe</_BundledRclonePath>
+      <_FetchRcloneScript>$(MSBuildProjectDirectory)\..\..\scripts\fetch-rclone.ps1</_FetchRcloneScript>
+    </PropertyGroup>
+
+    <Exec Condition="('$(AutoFetchRclone)' == 'true' Or '$(IsPublishing)' == 'true') And !Exists('$(_BundledRclonePath)')"
+          Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(_FetchRcloneScript)&quot; -OutputPath &quot;$(_BundledRclonePath)&quot;" />
+
+    <Error Condition="'$(IsPublishing)' == 'true' And !Exists('$(_BundledRclonePath)')"
+           Text="Bundled rclone.exe is missing at '$(_BundledRclonePath)'. Publish cannot proceed without the isolated rclone sidecar." />
+
+    <ItemGroup Condition="Exists('$(_BundledRclonePath)')">
+      <Content Remove="tools\rclone\rclone.exe" />
+      <Content Include="tools\rclone\rclone.exe">
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </Content>
+    </ItemGroup>
+  </Target>
+</Project>

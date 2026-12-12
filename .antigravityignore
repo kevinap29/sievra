@@ -1,0 +1,13 @@
+bin/
+obj/
+node_modules/
+dist/
+build/
+.vs/
+.idea/
+TestResults/
+src/Sievra.App/tools/rclone/
+artifacts/
+Releases/
+graphify-out/*
+!graphify-out/GRAPH_REPORT.md

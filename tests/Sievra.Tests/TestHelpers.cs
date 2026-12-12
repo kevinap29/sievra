@@ -1,0 +1,202 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Sievra.Contracts.Remotes;
+using Sievra.Contracts.SyncExecution;
+using Sievra.Infrastructure.Persistence;
+using Sievra.Infrastructure.Rclone;
+using Sievra.Infrastructure.Sync;
+using Sievra.Shared.Kernel.Abstractions;
+using Sievra.Shared.Kernel.Paths;
+using Sievra.Shared.Kernel.Primitives;
+
+namespace Sievra.Tests;
+
+internal sealed class TempTestWorkspace : IDisposable
+{
+    public TempTestWorkspace()
+    {
+        RootDir = Path.Combine(Path.GetTempPath(), "sievra-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(RootDir);
+        AppPaths = new AppPaths(Path.Combine(RootDir, "appdata"), Path.Combine(RootDir, "tools", "rclone", "rclone.exe"));
+        AppPaths.EnsureDirectoriesExist();
+
+        var interceptor = new SqlitePragmaInterceptor();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite($"Data Source={AppPaths.DatabasePath}")
+            .AddInterceptors(interceptor)
+            .Options;
+
+        DbContextFactory = new SimpleDbContextFactory(options);
+        DatabaseInitializer = new DatabaseInitializer(DbContextFactory, AppPaths, NullLogger<DatabaseInitializer>.Instance);
+    }
+
+    public string RootDir { get; }
+    public AppPaths AppPaths { get; }
+    public IDbContextFactory<AppDbContext> DbContextFactory { get; }
+    public DatabaseInitializer DatabaseInitializer { get; }
+
+    public string CreateSubFolder(params string[] segments)
+    {
+        var path = Path.Combine([RootDir, .. segments]);
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    public void Dispose()
+    {
+        SqliteConnection.ClearAllPools();
+        try
+        {
+            if (Directory.Exists(RootDir))
+            {
+                Directory.Delete(RootDir, recursive: true);
+            }
+        }
+        catch
+        {
+            // Ignore transient file lock cleanup in temp folder.
+        }
+    }
+
+    private sealed class SimpleDbContextFactory(DbContextOptions<AppDbContext> options) : IDbContextFactory<AppDbContext>
+    {
+        public AppDbContext CreateDbContext() => new(options);
+    }
+}
+
+internal sealed class FakeClock(DateTime utcNow) : ISystemClock
+{
+    public DateTime UtcNow { get; set; } = utcNow;
+    public DateTime Now => UtcNow.ToLocalTime();
+}
+
+internal sealed class FakeRcloneDaemonService(bool isRunning = true) : IRcloneDaemonService
+{
+    public bool IsRunning { get; set; } = isRunning;
+    public bool IsRcloneBinaryPresent { get; set; } = true;
+    public string? RcloneVersion => "v1.68.2";
+    public string? EndpointUrl => "http://127.0.0.1:55777";
+    public string? EndpointDisplay => "127.0.0.1:55777";
+    public int? ProcessId => 12345;
+    public string? StartupError => null;
+    public string? BasicAuthHeaderValue => "dGVzdDp0ZXN0";
+
+    public Task<Result> StartAsync(CancellationToken ct = default)
+    {
+        IsRunning = true;
+        return Task.FromResult(Result.Success());
+    }
+
+    public Task StopAsync(CancellationToken ct = default)
+    {
+        IsRunning = false;
+        return Task.FromResult(Result.Success());
+    }
+
+    public void Dispose() { }
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+internal sealed class FakeRcloneRcClient : IRcloneRcClient
+{
+    public int DeleteConfigCallCount { get; private set; }
+    public List<Dictionary<string, object?>> CreatedConfigs { get; } = [];
+    public List<(string Endpoint, Dictionary<string, object?> Payload)> StartedJobs { get; } = [];
+    public Func<string, Result<RcloneAboutResult>>? AboutHandler { get; set; }
+
+    public Task<Result<JsonDocument>> PostAsync(string endpoint, object? payload, CancellationToken ct = default)
+        => Task.FromResult(Result<JsonDocument>.Success(JsonDocument.Parse("{}")));
+
+    public Task<Result<RcloneAboutResult>> GetAboutOrFsInfoAsync(string fsSpec, CancellationToken ct = default)
+    {
+        if (AboutHandler is not null)
+        {
+            return Task.FromResult(AboutHandler(fsSpec));
+        }
+
+        return Task.FromResult(Result<RcloneAboutResult>.Success(new RcloneAboutResult(true, 1000, 200, 800)));
+    }
+
+    public Task<Result<IReadOnlyList<RemoteFolderDto>>> ListFoldersAsync(string fsSpec, string subPath, CancellationToken ct = default)
+        => Task.FromResult(Result<IReadOnlyList<RemoteFolderDto>>.Success([]));
+
+    public Task<Result> MakeDirectoryAsync(string fsSpec, string remotePath, CancellationToken ct = default)
+        => Task.FromResult(Result.Success());
+
+    public Task<Result> CreateConfigAsync(Dictionary<string, object?> payload, CancellationToken ct = default)
+    {
+        CreatedConfigs.Add(payload);
+        return Task.FromResult(Result.Success());
+    }
+
+    public Task<Result> DeleteConfigAsync(string remoteName, CancellationToken ct = default)
+    {
+        DeleteConfigCallCount++;
+        return Task.FromResult(Result.Success());
+    }
+
+    public Task<Result<long>> StartAsyncSyncJobAsync(string endpoint, Dictionary<string, object?> payload, CancellationToken ct = default)
+    {
+        StartedJobs.Add((endpoint, payload));
+        return Task.FromResult(Result<long>.Success(StartedJobs.Count));
+    }
+
+    public Task<Result<RcloneJobStatus>> GetJobStatusAsync(long jobId, CancellationToken ct = default)
+        => Task.FromResult(Result<RcloneJobStatus>.Success(new RcloneJobStatus(jobId, true, true, null, 0.5)));
+
+    public Task<Result<RcloneCoreStats>> GetCoreStatsAsync(string group, CancellationToken ct = default)
+        => Task.FromResult(Result<RcloneCoreStats>.Success(new RcloneCoreStats(0, 0, 0, 0, 0, 0, null)));
+
+    public Task<Result> StopJobAsync(long jobId, CancellationToken ct = default)
+        => Task.FromResult(Result.Success());
+}
+
+internal sealed class FakeSyncOrchestrator : ISyncOrchestrator
+{
+    public List<(Guid PairId, bool ForceResync)> Enqueued { get; } = [];
+    public List<Guid> StoppedPairs { get; } = [];
+    public int QueueCount => Enqueued.Count;
+    public ActiveTransferDto? ActiveTransfer => null;
+
+    public event Action<PairSyncStateChangedEventArgs>? PairSyncStateChanged;
+
+    public void SimulatePairSyncStateChanged(Guid pairId, bool requiresResync, string? savedFilterHash)
+        => PairSyncStateChanged?.Invoke(new PairSyncStateChangedEventArgs(pairId, requiresResync, savedFilterHash));
+
+    public Task<Result> EnqueueAsync(Guid syncPairId, bool forceResync = false, CancellationToken ct = default)
+    {
+        Enqueued.Add((syncPairId, forceResync));
+        return Task.FromResult(Result.Success());
+    }
+
+    public Task<Result> StopPairJobAsync(Guid syncPairId, CancellationToken ct = default)
+    {
+        StoppedPairs.Add(syncPairId);
+        return Task.FromResult(Result.Success());
+    }
+
+    public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
+    public Task StopAsync(CancellationToken ct = default) => Task.CompletedTask;
+    public void Dispose() { }
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+internal sealed class FakeFileWatcherCoordinator : IFileWatcherCoordinator
+{
+    public int RefreshCount { get; private set; }
+    public List<Guid> RemovedWatchers { get; } = [];
+    public int DebounceSecondsRemaining => 0;
+
+    public Task RefreshWatchersAsync(CancellationToken ct = default)
+    {
+        RefreshCount++;
+        return Task.CompletedTask;
+    }
+
+    public void RemoveWatcher(Guid syncPairId) => RemovedWatchers.Add(syncPairId);
+    public void UpdatePairSyncState(Guid syncPairId, bool requiresResync, string? savedFilterHash) { }
+    public void Dispose() { }
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}

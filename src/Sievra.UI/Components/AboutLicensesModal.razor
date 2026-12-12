@@ -1,0 +1,404 @@
+@inject IAppUpdateService UpdateService
+@inject IExternalLinkService ExternalLinks
+@inject ToastService Toasts
+@implements IDisposable
+
+@if (IsOpen)
+{
+    var update = UpdateService.CurrentStatus;
+    var isBusy = update.IsChecking || update.IsDownloading || _applyingUpdate;
+
+    <div class="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="about-modal-title"
+         @onkeydown="HandleKeyDown">
+        <div class="fixed inset-0" @onclick="CloseAsync" aria-hidden="true"></div>
+        <div class="relative z-10 w-full max-w-xl rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+            <div class="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                    <SievraIcon Name="sievra-logo" Class="w-6 h-6 shrink-0 rounded-md shadow-sm" />
+                    <div>
+                        <h3 id="about-modal-title" class="text-sm font-semibold text-slate-900 dark:text-zinc-100">About Sievra & Third-Party Licenses</h3>
+                        <p class="text-2xs text-slate-500 dark:text-zinc-400">Clean File Manager & Multi-Destination Sync • v@update.CurrentVersion (Phase 1 MVP)</p>
+                    </div>
+                </div>
+                <button type="button"
+                        disabled="@_applyingUpdate"
+                        @onclick="CloseAsync"
+                        aria-label="Close about dialog"
+                        class="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-40">
+                    <SievraIcon Name="x" Class="w-4 h-4" />
+                </button>
+            </div>
+
+            <div class="p-4 space-y-4 overflow-y-auto text-xs text-slate-700 dark:text-zinc-300">
+                <!-- Application Updates (Velopack) -->
+                <div class="p-3.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 space-y-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="font-semibold text-slate-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
+                            <SievraIcon Name="download-cloud" Class="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                            Application Updates
+                        </span>
+                        <div class="flex items-center gap-1.5">
+                            <span class="px-2 py-0.5 rounded-full text-2xs font-mono bg-slate-200/70 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300">
+                                v@update.CurrentVersion
+                            </span>
+                            @if (update.IsInstalledViaVelopack)
+                            {
+                                <span class="px-2 py-0.5 rounded-full text-2xs font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60">
+                                    Velopack Installed
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="px-2 py-0.5 rounded-full text-2xs font-medium bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400 border border-slate-200 dark:border-zinc-700">
+                                    Dev / Portable
+                                </span>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="text-2xs font-mono text-slate-500 dark:text-zinc-400 truncate" title="@update.UpdateFeedDisplay">
+                        Feed: @(update.IsUpdateFeedConfigured ? update.UpdateFeedDisplay : "Not configured")
+                    </div>
+
+                    @if (!string.IsNullOrWhiteSpace(update.ErrorMessage))
+                    {
+                        <div class="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 text-2xs flex items-start gap-1.5">
+                            <SievraIcon Name="shield-alert" Class="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span class="break-words">@update.ErrorMessage</span>
+                        </div>
+                    }
+                    else if (!string.IsNullOrWhiteSpace(update.StatusMessage))
+                    {
+                        <p class="text-2xs text-slate-600 dark:text-zinc-400 leading-relaxed">@update.StatusMessage</p>
+                    }
+
+                    @if (update.IsDownloading)
+                    {
+                        <div class="space-y-1">
+                            <div class="flex items-center justify-between text-2xs font-mono text-teal-700 dark:text-teal-400">
+                                <span>Downloading v@update.AvailableVersion...</span>
+                                <span>@update.DownloadProgressPercent%</span>
+                            </div>
+                            <div class="w-full h-1.5 rounded-full bg-slate-200 dark:bg-zinc-800 overflow-hidden">
+                                <div class="h-full bg-teal-600 dark:bg-teal-500 transition-all duration-150"
+                                     style="width:@(Math.Clamp(update.DownloadProgressPercent, 0, 100))%"></div>
+                            </div>
+                        </div>
+                    }
+
+                    <div class="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button type="button"
+                                disabled="@isBusy"
+                                @onclick="CheckForUpdatesAsync"
+                                class="h-7 px-3 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-50">
+                            <SievraIcon Name="@(update.IsChecking ? "loader-2" : "refresh-cw")"
+                                        Class="@($"w-3.5 h-3.5 text-teal-600 dark:text-teal-400 {(update.IsChecking ? "animate-spin" : string.Empty)}")" />
+                            <span>@(update.IsChecking ? "Checking..." : "Check for Updates")</span>
+                        </button>
+
+                        @if (update.UpdateAvailable && !update.IsReadyToApply)
+                        {
+                            <button type="button"
+                                    disabled="@isBusy"
+                                    @onclick="DownloadUpdateAsync"
+                                    class="h-7 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50">
+                                <SievraIcon Name="@(update.IsDownloading ? "loader-2" : "download-cloud")"
+                                            Class="@($"w-3.5 h-3.5 {(update.IsDownloading ? "animate-spin" : string.Empty)}")" />
+                                <span>@(update.IsDownloading ? $"Downloading ({update.DownloadProgressPercent}%)" : $"Download v{update.AvailableVersion}")</span>
+                            </button>
+                        }
+
+                        @if (update.IsReadyToApply)
+                        {
+                            <button type="button"
+                                    disabled="@isBusy"
+                                    @onclick="() => _showRestartConfirm = true"
+                                    class="h-7 px-3 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50">
+                                <SievraIcon Name="@(_applyingUpdate ? "loader-2" : "sparkles")"
+                                            Class="@($"w-3.5 h-3.5 {(_applyingUpdate ? "animate-spin" : string.Empty)}")" />
+                                <span>Restart &amp; Install Update</span>
+                            </button>
+                        }
+                    </div>
+                </div>
+
+                <!-- Runtime & Sidecar Status -->
+                <div class="p-3.5 rounded-xl border border-teal-200/80 dark:border-teal-900/60 bg-teal-50/40 dark:bg-teal-950/20 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="font-semibold text-slate-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
+                            <SievraIcon Name="terminal" Class="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                            Bundled rclone Sidecar
+                        </span>
+                        @if (DaemonStatus is not null)
+                        {
+                            <StatusBadge Status="@(DaemonStatus.IsRunning ? "Connected" : "Disconnected")" />
+                        }
+                    </div>
+
+                    @if (DaemonStatus is null)
+                    {
+                        <p class="text-2xs text-slate-500 dark:text-zinc-400">Checking daemon status...</p>
+                    }
+                    else if (!DaemonStatus.IsRcloneBinaryPresent)
+                    {
+                        <div class="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 text-2xs">
+                            Isolated <span class="font-mono font-semibold">rclone.exe</span> binary not found. Run
+                            <span class="font-mono font-semibold">.\scripts\fetch-rclone.ps1</span> to download and verify the pinned release.
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-2xs font-mono text-slate-600 dark:text-zinc-400">
+                            <div>Version: <span class="text-slate-900 dark:text-zinc-200">@(DaemonStatus.RcloneVersion ?? "Detected")</span></div>
+                            <div>Endpoint: <span class="text-slate-900 dark:text-zinc-200">@(DaemonStatus.EndpointDisplay ?? "Offline")</span></div>
+                            @if (DaemonStatus.ProcessId.HasValue)
+                            {
+                                <div>PID: <span class="text-slate-900 dark:text-zinc-200">@DaemonStatus.ProcessId</span></div>
+                            }
+                            <div>Auth: <span class="text-emerald-600 dark:text-emerald-400">Per-session Basic Auth + DPAPI</span></div>
+                        </div>
+                    }
+                </div>
+
+                <!-- Support Sievra & GPL-3.0 License -->
+                <div class="p-3.5 rounded-xl border border-rose-200/80 dark:border-rose-900/60 bg-gradient-to-br from-teal-50/50 via-white to-rose-50/50 dark:from-teal-950/20 dark:via-zinc-950/60 dark:to-rose-950/20 space-y-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="font-semibold text-slate-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
+                            <SievraIcon Name="heart" Class="w-3.5 h-3.5 text-rose-500 dark:text-rose-400" />
+                            Support Sievra
+                        </span>
+                        <span class="px-2 py-0.5 rounded-full text-2xs font-mono bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border border-teal-200 dark:border-teal-800/60">
+                            @SievraConstants.Support.LicenseName
+                        </span>
+                    </div>
+
+                    <p class="text-2xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                        Sievra is free, local-first, and open-source under the <span class="font-medium text-slate-800 dark:text-zinc-200">GNU @SievraConstants.Support.LicenseName</span> license.
+                        If Sievra helps your workflow, you can optionally support ongoing development.
+                    </p>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <span class="text-2xs text-slate-500 dark:text-zinc-400">
+                            @SievraConstants.Support.CopyrightNotice
+                        </span>
+                        <button type="button"
+                                disabled="@_openingDonateLink"
+                                @onclick="OpenPayPalDonateAsync"
+                                aria-label="Donate via PayPal (opens external browser)"
+                                class="h-7 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 dark:bg-teal-500 dark:hover:bg-teal-600 text-white shadow-sm inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-teal-500/50">
+                            <SievraIcon Name="@(_openingDonateLink ? "loader-2" : "heart")"
+                                        Class="@($"w-3.5 h-3.5 {(_openingDonateLink ? "animate-spin" : "text-rose-200 dark:text-rose-100")}")" />
+                            <span>@(_openingDonateLink ? "Opening..." : "Donate via PayPal")</span>
+                            <SievraIcon Name="external-link" Class="w-3 h-3 opacity-85" />
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Architecture Summary -->
+                <div class="text-2xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                    Built on <span class="font-medium text-slate-700 dark:text-zinc-200">.NET 10 MAUI Blazor Hybrid</span> (Windows Unpackaged),
+                    SQLite WAL mode, Windows DPAPI credential isolation, and 100% offline UI assets.
+                </div>
+
+                <!-- License 1: rclone (MIT) -->
+                <div class="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/70 overflow-hidden">
+                    <div class="px-3.5 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+                        <div>
+                            <div class="font-semibold text-slate-900 dark:text-zinc-100">rclone</div>
+                            <div class="text-2xs text-slate-500 dark:text-zinc-400">Copyright (c) 2012-present Nick Craig-Wood and Contributors</div>
+                        </div>
+                        <span class="px-2 py-0.5 rounded-full text-2xs font-mono bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border border-teal-200 dark:border-teal-800/60">MIT License</span>
+                    </div>
+                    <pre class="p-3 text-2xs font-mono text-slate-600 dark:text-zinc-400 whitespace-pre-wrap leading-relaxed select-text">Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.</pre>
+                </div>
+
+                <!-- License 2: Lucide Icons (ISC) -->
+                <div class="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/70 overflow-hidden">
+                    <div class="px-3.5 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+                        <div>
+                            <div class="font-semibold text-slate-900 dark:text-zinc-100">Lucide Icons</div>
+                            <div class="text-2xs text-slate-500 dark:text-zinc-400">Copyright (c) Lucide Contributors 2022-present (portions Feather MIT)</div>
+                        </div>
+                        <span class="px-2 py-0.5 rounded-full text-2xs font-mono bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60">ISC License</span>
+                    </div>
+                    <pre class="p-3 text-2xs font-mono text-slate-600 dark:text-zinc-400 whitespace-pre-wrap leading-relaxed select-text">Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.</pre>
+                </div>
+
+                <!-- Additional Open-Source Credits -->
+                <div class="text-2xs text-slate-500 dark:text-zinc-400 flex flex-wrap gap-2">
+                    <span class="px-2 py-1 rounded-md bg-slate-100 dark:bg-zinc-800 font-mono">.NET 10 / MAUI / EF Core (MIT)</span>
+                    <span class="px-2 py-1 rounded-md bg-slate-100 dark:bg-zinc-800 font-mono">Velopack (MIT)</span>
+                    <span class="px-2 py-1 rounded-md bg-slate-100 dark:bg-zinc-800 font-mono">SQLite (Public Domain)</span>
+                    <span class="px-2 py-1 rounded-md bg-slate-100 dark:bg-zinc-800 font-mono">Tailwind CSS (MIT)</span>
+                </div>
+            </div>
+
+            <div class="px-4 py-3 bg-slate-50 dark:bg-zinc-950 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-end">
+                <button type="button"
+                        disabled="@_applyingUpdate"
+                        @onclick="CloseAsync"
+                        class="h-8 px-4 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm disabled:opacity-50">
+                    Close
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <ConfirmDialog IsOpen="@_showRestartConfirm"
+                   Title="Restart &amp; Install Update"
+                   Message="Sievra will cleanly stop all active sync jobs and the rclone sidecar before installing the downloaded update and restarting."
+                   DetailNote="@($"Updating v{update.CurrentVersion} → v{update.AvailableVersion}")"
+                   ConfirmText="Stop Sync &amp; Restart"
+                   Variant="warning"
+                   IsBusy="@_applyingUpdate"
+                   OnConfirm="ConfirmApplyUpdateAsync"
+                   OnCancel="() => _showRestartConfirm = false" />
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public DaemonStatusDto? DaemonStatus { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private bool _disposed;
+    private bool _showRestartConfirm;
+    private bool _applyingUpdate;
+    private bool _openingDonateLink;
+
+    protected override void OnInitialized()
+    {
+        UpdateService.StatusChanged += HandleUpdateStatusChanged;
+    }
+
+    private void HandleUpdateStatusChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private async Task CheckForUpdatesAsync()
+    {
+        var current = UpdateService.CurrentStatus;
+        if (current.IsChecking || current.IsDownloading || _applyingUpdate)
+        {
+            return;
+        }
+
+        var res = await UpdateService.CheckForUpdatesAsync();
+        if (res.IsFailure)
+        {
+            Toasts.ShowWarning("Update Check", res.Error?.Message ?? "Failed to check for updates.");
+        }
+        else if (res.Value is { UpdateAvailable: true })
+        {
+            Toasts.ShowInfo("Update Available", $"Sievra v{res.Value.AvailableVersion} is ready to download.");
+        }
+    }
+
+    private async Task DownloadUpdateAsync()
+    {
+        var current = UpdateService.CurrentStatus;
+        if (current.IsChecking || current.IsDownloading || _applyingUpdate)
+        {
+            return;
+        }
+
+        var res = await UpdateService.DownloadUpdateAsync();
+        if (res.IsFailure)
+        {
+            Toasts.ShowError("Download Failed", res.Error?.Message ?? "Failed to download update.");
+        }
+        else if (res.Value is { IsReadyToApply: true })
+        {
+            Toasts.ShowSuccess("Update Ready", $"v{res.Value.AvailableVersion} downloaded. Click Restart & Install when ready.");
+        }
+    }
+
+    private async Task ConfirmApplyUpdateAsync()
+    {
+        if (_applyingUpdate)
+        {
+            return;
+        }
+
+        _applyingUpdate = true;
+        try
+        {
+            var res = await UpdateService.ApplyUpdateAndRestartAsync();
+            if (res.IsFailure)
+            {
+                _showRestartConfirm = false;
+                Toasts.ShowError("Install Failed", res.Error?.Message ?? "Unable to apply update.");
+            }
+        }
+        finally
+        {
+            _applyingUpdate = false;
+        }
+    }
+
+    private async Task OpenPayPalDonateAsync()
+    {
+        if (_openingDonateLink)
+        {
+            return;
+        }
+
+        _openingDonateLink = true;
+        try
+        {
+            var res = await ExternalLinks.OpenExternalUrlAsync(SievraConstants.Support.PayPalDonateUrl);
+            if (res.IsFailure)
+            {
+                Toasts.ShowError(
+                    "Unable to Open Link",
+                    res.Error?.Message ?? "Could not launch your default browser for PayPal.");
+            }
+        }
+        finally
+        {
+            _openingDonateLink = false;
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        if (_applyingUpdate)
+        {
+            return;
+        }
+
+        _showRestartConfirm = false;
+        if (OnClose.HasDelegate)
+        {
+            await OnClose.InvokeAsync();
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && !_showRestartConfirm)
+        {
+            await CloseAsync();
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        UpdateService.StatusChanged -= HandleUpdateStatusChanged;
+    }
+}

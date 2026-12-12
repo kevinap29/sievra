@@ -1,0 +1,706 @@
+@page "/pairs"
+@inject IMediator Mediator
+@inject IDaemonStateNotifier DaemonStateNotifier
+@inject NavigationManager Navigation
+@inject ToastService Toasts
+@inject WorkspaceUiState UiState
+@implements IDisposable
+
+<div class="p-6 overflow-y-auto flex-1 space-y-5">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+            <h1 class="text-lg font-semibold tracking-tight text-slate-900 dark:text-zinc-100">Sync Pairs</h1>
+            <p class="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                Configured local ↔ remote sync pairs with automatic <span class="font-mono">.gitignore</span> detection and periodic scheduling.
+            </p>
+        </div>
+        <button type="button"
+                @onclick="() => UiState.RequestOpenAddSyncFolder(null)"
+                class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm">
+            <SievraIcon Name="plus" Class="w-3.5 h-3.5" />
+            <span>Add Sync Folder</span>
+        </button>
+    </div>
+
+    @if (_loading)
+    {
+        <div class="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-400 dark:text-zinc-500">
+            <SievraIcon Name="loader-2" Class="w-5 h-5 animate-spin text-teal-500" />
+            <span>Loading sync pairs...</span>
+        </div>
+    }
+    else if (!string.IsNullOrWhiteSpace(_loadError))
+    {
+        <div class="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2">
+                <SievraIcon Name="shield-alert" Class="w-4 h-4 shrink-0" />
+                <span>@_loadError</span>
+            </div>
+            <button type="button" @onclick="LoadAsync" class="h-7 px-2.5 rounded-lg border border-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-950">Retry</button>
+        </div>
+    }
+    else if (_pairs.Count == 0)
+    {
+        <!-- First-Run Onboarding Empty State -->
+        <div class="max-w-xl mx-auto my-8 p-6 rounded-2xl border border-teal-200/80 dark:border-teal-900/60 bg-teal-50/30 dark:bg-teal-950/15 text-center space-y-4">
+            <div class="w-12 h-12 rounded-xl bg-teal-100 dark:bg-teal-900/60 text-teal-600 dark:text-teal-400 flex items-center justify-center mx-auto">
+                <SievraIcon Name="folder-sync" Class="w-6 h-6" />
+            </div>
+            <div class="space-y-1">
+                <h2 class="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                    @(_remotesCount == 0 ? "Step 1: Add a Backup Destination First" : "Create Your First Sync Pair")
+                </h2>
+                <p class="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                    @if (_remotesCount == 0)
+                    {
+                        <span>Connect Google Drive, NAS SMB, or an external USB drive before pairing local project folders.</span>
+                    }
+                    else
+                    {
+                        <span>Pick any local folder — Sievra will automatically scan <span class="font-mono">.gitignore</span> and filter out heavy build artifacts like <span class="font-mono">node_modules</span>, <span class="font-mono">bin</span>, and <span class="font-mono">obj</span>.</span>
+                    }
+                </p>
+            </div>
+            <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+                @if (_remotesCount == 0)
+                {
+                    <button type="button"
+                            @onclick="() => UiState.RequestOpenAddDestination()"
+                            class="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm">
+                        <SievraIcon Name="server" Class="w-3.5 h-3.5" />
+                        <span>Add Destination</span>
+                    </button>
+                }
+                else
+                {
+                    <button type="button"
+                            @onclick="() => UiState.RequestOpenAddSyncFolder(null)"
+                            class="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm">
+                        <SievraIcon Name="folder-plus" Class="w-3.5 h-3.5" />
+                        <span>Add Sync Folder</span>
+                    </button>
+                }
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            @foreach (var pair in _pairs)
+            {
+                var isSyncing = string.Equals(pair.LastStatus, SievraConstants.SyncPairStatuses.Syncing, StringComparison.OrdinalIgnoreCase)
+                    || _activeTransferPairId == pair.Id;
+                var needsResync = !pair.IsPaused && (pair.RequiresResync || pair.FilterHashChanged)
+                    && string.Equals(pair.Direction, SievraConstants.SyncDirections.Bisync, StringComparison.OrdinalIgnoreCase);
+                var isBusy = _busyPairIds.Contains(pair.Id);
+
+                <div @key="pair.Id"
+                     class="p-4 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60 shadow-sm flex flex-col justify-between gap-4">
+                    <div class="space-y-2.5">
+                        <div class="flex items-start justify-between gap-2">
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <h3 class="text-sm font-semibold text-slate-900 dark:text-zinc-100">@pair.Name</h3>
+                                    <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-2xs font-mono text-slate-500 dark:text-zinc-400">
+                                        @UiFormatters.GetDirectionLabel(pair.Direction)
+                                    </span>
+                                    <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-2xs font-mono text-slate-500 dark:text-zinc-400">
+                                        @UiFormatters.GetIntervalLabel(pair.SyncIntervalMinutes)
+                                    </span>
+                                </div>
+                                <div class="text-2xs font-mono text-slate-500 dark:text-zinc-400 mt-1 break-all">
+                                    @pair.LocalPath
+                                    <span class="text-teal-500 font-bold mx-1">@UiFormatters.GetDirectionArrow(pair.Direction)</span>
+                                    @pair.RemoteFullPath
+                                </div>
+                            </div>
+                            <StatusBadge Status="@(isSyncing ? SievraConstants.SyncPairStatuses.Syncing : pair.IsPaused ? SievraConstants.SyncPairStatuses.Paused : pair.LastStatus)" />
+                        </div>
+
+                        @if (needsResync)
+                        {
+                            <div class="px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-2xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2">
+                                <span>
+                                    @(pair.FilterHashChanged ? "Filter hash changed" : "Initial bisync baseline needed") —
+                                    <span class="font-mono">--resync</span> required
+                                </span>
+                                <button type="button"
+                                        disabled="@(isBusy || isSyncing)"
+                                        @onclick="() => RequestResync(pair)"
+                                        class="font-semibold underline shrink-0 disabled:opacity-40">
+                                    Run --resync
+                                </button>
+                            </div>
+                        }
+
+                        @if (!string.IsNullOrWhiteSpace(pair.LastError))
+                        {
+                            <div class="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-2xs text-rose-700 dark:text-rose-300 break-words">
+                                @pair.LastError
+                            </div>
+                        }
+
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-2xs font-medium bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-400 border border-teal-200/80 dark:border-teal-800/60">
+                                <SievraIcon Name="sparkles" Class="w-3 h-3" />
+                                @if (pair.AutoWatchIgnoreFiles && pair.DetectedIgnoreFileNames.Count > 0)
+                                {
+                                    <span>Auto-synced: @string.Join(", ", pair.DetectedIgnoreFileNames) (@pair.ActiveRuleCount rules)</span>
+                                }
+                                else
+                                {
+                                    <span>@pair.ActiveRuleCount active rule@(pair.ActiveRuleCount == 1 ? string.Empty : "s")</span>
+                                }
+                            </span>
+                            <span class="text-2xs text-slate-400 dark:text-zinc-500">
+                                Last sync: @UiFormatters.FormatRelativeTime(pair.LastSyncedUtc)
+                            </span>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-zinc-800">
+                        <div class="flex items-center gap-1.5">
+                            @if (isSyncing)
+                            {
+                                <button type="button"
+                                        disabled="@isBusy"
+                                        @onclick="() => StopSyncAsync(pair)"
+                                        class="h-7 px-3 rounded-lg text-xs font-medium bg-rose-600 hover:bg-rose-700 text-white inline-flex items-center gap-1 disabled:opacity-40">
+                                    <SievraIcon Name="square" Class="w-3 h-3" />
+                                    <span>Stop</span>
+                                </button>
+                            }
+                            else if (needsResync)
+                            {
+                                <button type="button"
+                                        disabled="@(pair.IsPaused || isBusy)"
+                                        @onclick="() => RequestResync(pair)"
+                                        class="h-7 px-3 rounded-lg text-xs font-medium bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-40">
+                                    Run --resync
+                                </button>
+                            }
+                            else
+                            {
+                                <button type="button"
+                                        disabled="@(pair.IsPaused || isBusy)"
+                                        @onclick="() => TriggerSyncAsync(pair, false)"
+                                        class="h-7 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-40">
+                                    Sync Now
+                                </button>
+                            }
+
+                            <button type="button"
+                                    disabled="@isBusy"
+                                    @onclick="() => TogglePauseAsync(pair)"
+                                    class="h-7 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 disabled:opacity-40">
+                                @(pair.IsPaused ? "Resume" : "Pause")
+                            </button>
+
+                            <button type="button"
+                                    disabled="@isBusy"
+                                    @onclick="() => OpenEditModal(pair)"
+                                    aria-label="@($"Edit settings for {pair.Name}")"
+                                    title="Edit sync pair settings"
+                                    class="h-7 w-7 rounded-lg border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center justify-center text-slate-500 dark:text-zinc-400">
+                                <SievraIcon Name="settings" Class="w-3.5 h-3.5" />
+                            </button>
+
+                            <button type="button"
+                                    disabled="@isBusy"
+                                    @onclick="() => _pendingDeletePair = pair"
+                                    aria-label="@($"Delete sync pair {pair.Name}")"
+                                    title="Delete sync pair"
+                                    class="h-7 w-7 rounded-lg border border-slate-200 dark:border-zinc-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:border-rose-200 dark:hover:border-rose-800 hover:text-rose-600 dark:hover:text-rose-400 flex items-center justify-center text-slate-500 dark:text-zinc-400 transition-colors">
+                                <SievraIcon Name="trash-2" Class="w-3.5 h-3.5" />
+                            </button>
+                        </div>
+
+                        <button type="button"
+                                @onclick="() => OpenIgnoreRules(pair.Id)"
+                                class="text-2xs font-medium text-teal-600 dark:text-teal-400 hover:underline">
+                            Manage Ignore Rules →
+                        </button>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+<!-- Edit Sync Pair Settings Modal -->
+@if (_editingPair is not null)
+{
+    <div class="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="edit-pair-title">
+        <div class="fixed inset-0" @onclick="CloseEditModal" aria-hidden="true"></div>
+        <div class="relative z-10 w-full max-w-md rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-visible">
+            <div class="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+                <div class="flex items-center gap-2 min-w-0">
+                    <SievraIcon Name="settings" Class="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+                    <h3 id="edit-pair-title" class="text-sm font-semibold truncate">Edit Pair: @_editingPair.Name</h3>
+                </div>
+                <button type="button"
+                        disabled="@_savingEdit"
+                        @onclick="CloseEditModal"
+                        aria-label="Close edit pair dialog"
+                        class="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800">
+                    <SievraIcon Name="x" Class="w-4 h-4" />
+                </button>
+            </div>
+
+            <div class="p-4 space-y-3 text-xs">
+                <div class="text-2xs font-mono text-slate-500 dark:text-zinc-400 bg-slate-50 dark:bg-zinc-950 p-2 rounded-lg border border-slate-200 dark:border-zinc-800 break-all">
+                    @_editingPair.LocalPath → @_editingPair.RemoteFullPath
+                </div>
+
+                <div>
+                    <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Sync Direction</label>
+                    <SievraSelect TValue="string"
+                                  Options="@DirectionOptions"
+                                  Value="@_editDirection"
+                                  ValueChanged="v => _editDirection = v ?? SievraConstants.SyncDirections.Bisync"
+                                  AriaLabel="Sync Direction"
+                                  MenuWidthClass="w-full" />
+                </div>
+
+                @if (UiFormatters.IsMirrorDirection(_editDirection))
+                {
+                    <div class="p-2.5 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 text-2xs flex items-start gap-2">
+                        <SievraIcon Name="alert-triangle" Class="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>Mirror mode deletes target files that do not exist on the source. Confirmation required when saving.</span>
+                    </div>
+                }
+
+                <div>
+                    <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Conflict Resolution Policy</label>
+                    <SievraSelect TValue="string"
+                                  Options="@ConflictOptions"
+                                  Value="@_editConflictPolicy"
+                                  ValueChanged="v => _editConflictPolicy = v ?? SievraConstants.ConflictPolicies.None"
+                                  AriaLabel="Conflict Resolution Policy"
+                                  MenuWidthClass="w-full" />
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Periodic Interval</label>
+                        <SievraSelect TValue="int"
+                                      Options="@IntervalOptions"
+                                      Value="@_editIntervalMinutes"
+                                      ValueChanged="v => _editIntervalMinutes = v"
+                                      AriaLabel="Periodic Sync Interval"
+                                      MenuWidthClass="w-52" />
+                    </div>
+                    <div>
+                        <label class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Initial Resync Mode</label>
+                        <SievraSelect TValue="string"
+                                      Options="@ResyncModeOptions"
+                                      Value="@_editResyncMode"
+                                      ValueChanged="v => _editResyncMode = v ?? SievraConstants.ResyncModes.Newer"
+                                      AriaLabel="Initial Resync Mode"
+                                      Align="right"
+                                      MenuWidthClass="w-52" />
+                    </div>
+                </div>
+            </div>
+
+            <div class="px-4 py-3 bg-slate-50 dark:bg-zinc-950 border-t border-slate-200 dark:border-zinc-800 rounded-b-xl flex items-center justify-end gap-2">
+                <button type="button"
+                        disabled="@_savingEdit"
+                        @onclick="CloseEditModal"
+                        class="h-8 px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800">
+                    Cancel
+                </button>
+                <button type="button"
+                        disabled="@_savingEdit"
+                        @onclick="RequestSaveEditAsync"
+                        class="h-8 px-3.5 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50">
+                    @if (_savingEdit)
+                    {
+                        <SievraIcon Name="loader-2" Class="w-3.5 h-3.5 animate-spin" />
+                    }
+                    <span>Save Changes</span>
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Confirm Delete Pair -->
+<ConfirmDialog IsOpen="@(_pendingDeletePair is not null)"
+               Title="Delete Sync Pair"
+               Message="@($"Stop watching and delete sync pair '{_pendingDeletePair?.Name}'? Your local and remote files will NOT be deleted, only the sync configuration and compiled filter file.")"
+               DetailNote="@(_pendingDeletePair is not null ? $"{_pendingDeletePair.LocalPath} ↔ {_pendingDeletePair.RemoteFullPath}" : null)"
+               ConfirmText="Delete Sync Pair"
+               Variant="danger"
+               IsBusy="@_deletingPair"
+               OnConfirm="ConfirmDeletePairAsync"
+               OnCancel="() => _pendingDeletePair = null" />
+
+<!-- Confirm Run resync -->
+<ConfirmDialog IsOpen="@(_pendingResyncPair is not null)"
+               Title="Confirm Bisync --resync"
+               Message="@($"Run a full --resync for '{_pendingResyncPair?.Name}'? This rebuilds the rclone bisync listing baseline using resync mode '{_pendingResyncPair?.InitialResyncMode}' and applies your updated ignore rules.")"
+               DetailNote="@(_pendingResyncPair is not null ? $"{_pendingResyncPair.LocalPath} ↔ {_pendingResyncPair.RemoteFullPath}" : null)"
+               ConfirmText="Run --resync Now"
+               Variant="warning"
+               IsBusy="@(_pendingResyncPair is not null && _busyPairIds.Contains(_pendingResyncPair.Id))"
+               OnConfirm="ConfirmResyncAsync"
+               OnCancel="() => _pendingResyncPair = null" />
+
+<!-- Confirm Mirror Switch in Edit Modal -->
+<ConfirmDialog IsOpen="@_showEditMirrorConfirm"
+               Title="Confirm Mirror Mode Change"
+               Message="Switching this pair to a Mirror direction can permanently delete files on the target that do not exist on the source during sync. Continue?"
+               DetailNote="@(_editingPair is not null ? $"{_editingPair.Name}: {UiFormatters.GetDirectionLabel(_editDirection)}" : null)"
+               ConfirmText="Apply Mirror Mode"
+               Variant="warning"
+               IsBusy="@_savingEdit"
+               OnConfirm="ConfirmSaveEditMirrorAsync"
+               OnCancel="() => _showEditMirrorConfirm = false" />
+
+@code {
+    private static readonly IReadOnlyList<SelectOption<string>> DirectionOptions =
+    [
+        new(SievraConstants.SyncDirections.Bisync, "2-Way Bisync", "Sync both ways", "arrow-left-right"),
+        new(SievraConstants.SyncDirections.UploadCopy, "1-Way Upload (Copy)", "Additive Local → Remote", "upload-cloud"),
+        new(SievraConstants.SyncDirections.UploadMirror, "1-Way Upload (Mirror)", "Deletes removed local files on remote", "upload-cloud", Badge: "Mirror"),
+        new(SievraConstants.SyncDirections.DownloadCopy, "1-Way Download (Copy)", "Additive Remote → Local", "download-cloud"),
+        new(SievraConstants.SyncDirections.DownloadMirror, "1-Way Download (Mirror)", "Deletes missing remote files locally", "download-cloud", Badge: "Mirror")
+    ];
+
+    private static readonly IReadOnlyList<SelectOption<string>> ConflictOptions =
+    [
+        new(SievraConstants.ConflictPolicies.None, "Keep Both (none)", "Renames to .conflict1 / .conflict2", "copy"),
+        new(SievraConstants.ConflictPolicies.Newer, "Newer Wins", "Latest timestamp wins", "clock"),
+        new(SievraConstants.ConflictPolicies.Larger, "Larger Wins", "Larger file size wins", "maximize-2"),
+        new(SievraConstants.ConflictPolicies.Path1, "Local Wins", "Always prefer local disk", "hard-drive")
+    ];
+
+    private static readonly IReadOnlyList<SelectOption<int>> IntervalOptions =
+    [
+        new(0, "Manual / Watcher Only"),
+        new(5, "Every 5 min"),
+        new(15, "Every 15 min"),
+        new(30, "Every 30 min"),
+        new(60, "Every 1 hour")
+    ];
+
+    private static readonly IReadOnlyList<SelectOption<string>> ResyncModeOptions =
+    [
+        new(SievraConstants.ResyncModes.Newer, "Newer Wins"),
+        new(SievraConstants.ResyncModes.Path1, "Local Wins (path1)"),
+        new(SievraConstants.ResyncModes.Path2, "Remote Wins (path2)")
+    ];
+
+    private bool _disposed;
+    private bool _loading = true;
+    private string? _loadError;
+    private IReadOnlyList<SyncPairDto> _pairs = [];
+    private int _remotesCount;
+    private Guid? _activeTransferPairId;
+    private readonly HashSet<Guid> _busyPairIds = [];
+
+    private SyncPairDto? _pendingDeletePair;
+    private bool _deletingPair;
+    private SyncPairDto? _pendingResyncPair;
+
+    private SyncPairDto? _editingPair;
+    private string _editDirection = SievraConstants.SyncDirections.Bisync;
+    private string _editConflictPolicy = SievraConstants.ConflictPolicies.None;
+    private int _editIntervalMinutes = 15;
+    private string _editResyncMode = SievraConstants.ResyncModes.Newer;
+    private bool _savingEdit;
+    private bool _showEditMirrorConfirm;
+
+    protected override async Task OnInitializedAsync()
+    {
+        UiState.DataMutated += HandleExternalRefresh;
+        DaemonStateNotifier.StateChanged += HandleExternalRefresh;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _loadError = null;
+        try
+        {
+            await FetchDataAsync();
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task FetchDataAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var pairsTask = Mediator.SendAsync(new GetSyncPairsQuery());
+        var remotesTask = Mediator.SendAsync(new GetRemotesQuery());
+        var daemonTask = Mediator.SendAsync(new GetDaemonStatusQuery());
+
+        await Task.WhenAll(pairsTask, remotesTask, daemonTask);
+
+        var pairsRes = await pairsTask;
+        if (pairsRes.IsSuccess && pairsRes.Value is not null)
+        {
+            _pairs = pairsRes.Value;
+        }
+        else
+        {
+            _loadError = pairsRes.Error?.Message ?? "Failed to load sync pairs.";
+        }
+
+        var remotesRes = await remotesTask;
+        if (remotesRes.IsSuccess && remotesRes.Value is not null)
+        {
+            _remotesCount = remotesRes.Value.Count;
+        }
+
+        var daemonRes = await daemonTask;
+        _activeTransferPairId = daemonRes.IsSuccess ? daemonRes.Value?.ActiveTransfer?.SyncPairId : null;
+    }
+
+    private void RequestResync(SyncPairDto pair)
+    {
+        _pendingResyncPair = pair;
+    }
+
+    private async Task ConfirmResyncAsync()
+    {
+        if (_pendingResyncPair is null)
+        {
+            return;
+        }
+
+        var target = _pendingResyncPair;
+        _pendingResyncPair = null;
+        await TriggerSyncAsync(target, forceResync: true);
+    }
+
+    private async Task TriggerSyncAsync(SyncPairDto pair, bool forceResync)
+    {
+        if (!_busyPairIds.Add(pair.Id))
+        {
+            return;
+        }
+
+        try
+        {
+            var res = await Mediator.SendAsync(new TriggerSyncCommand(pair.Id, forceResync));
+            if (res.IsSuccess)
+            {
+                Toasts.ShowSuccess(
+                    forceResync ? "Resync Queued" : "Sync Queued",
+                    $"Queued '{pair.Name}' {(forceResync ? "with --resync" : "for sync")}.");
+                await FetchDataAsync();
+            }
+            else
+            {
+                Toasts.ShowWarning("Sync Not Started", res.Error?.Message ?? "Unable to enqueue sync.");
+            }
+        }
+        finally
+        {
+            _busyPairIds.Remove(pair.Id);
+        }
+    }
+
+    private async Task StopSyncAsync(SyncPairDto pair)
+    {
+        if (!_busyPairIds.Add(pair.Id))
+        {
+            return;
+        }
+
+        try
+        {
+            var res = await Mediator.SendAsync(new StopSyncJobCommand(pair.Id));
+            if (res.IsSuccess)
+            {
+                Toasts.ShowInfo("Stop Requested", $"Cancelling active sync job for '{pair.Name}'.");
+                await FetchDataAsync();
+            }
+            else
+            {
+                Toasts.ShowWarning("Stop Failed", res.Error?.Message ?? "Unable to stop job.");
+            }
+        }
+        finally
+        {
+            _busyPairIds.Remove(pair.Id);
+        }
+    }
+
+    private async Task TogglePauseAsync(SyncPairDto pair)
+    {
+        if (!_busyPairIds.Add(pair.Id))
+        {
+            return;
+        }
+
+        try
+        {
+            var res = await Mediator.SendAsync(new TogglePauseSyncPairCommand(pair.Id));
+            if (res.IsSuccess && res.Value is not null)
+            {
+                Toasts.ShowInfo(
+                    res.Value.IsPaused ? "Pair Paused" : "Pair Resumed",
+                    $"'{res.Value.Name}' is now {(res.Value.IsPaused ? "paused" : "active")}.");
+                await FetchDataAsync();
+                UiState.NotifyDataMutated();
+            }
+            else
+            {
+                Toasts.ShowError("Toggle Failed", res.Error?.Message ?? "Unable to update pause state.");
+            }
+        }
+        finally
+        {
+            _busyPairIds.Remove(pair.Id);
+        }
+    }
+
+    private void OpenEditModal(SyncPairDto pair)
+    {
+        _editingPair = pair;
+        _editDirection = pair.Direction;
+        _editConflictPolicy = pair.ConflictPolicy;
+        _editIntervalMinutes = pair.SyncIntervalMinutes;
+        _editResyncMode = pair.InitialResyncMode;
+        _showEditMirrorConfirm = false;
+    }
+
+    private void CloseEditModal()
+    {
+        if (!_savingEdit)
+        {
+            _editingPair = null;
+            _showEditMirrorConfirm = false;
+        }
+    }
+
+    private async Task RequestSaveEditAsync()
+    {
+        if (_editingPair is null || _savingEdit)
+        {
+            return;
+        }
+
+        if (UiFormatters.IsMirrorDirection(_editDirection)
+            && !string.Equals(_editingPair.Direction, _editDirection, StringComparison.OrdinalIgnoreCase))
+        {
+            _showEditMirrorConfirm = true;
+            return;
+        }
+
+        await ExecuteSaveEditAsync();
+    }
+
+    private async Task ConfirmSaveEditMirrorAsync()
+    {
+        _showEditMirrorConfirm = false;
+        await ExecuteSaveEditAsync();
+    }
+
+    private async Task ExecuteSaveEditAsync()
+    {
+        if (_editingPair is null || _savingEdit)
+        {
+            return;
+        }
+
+        _savingEdit = true;
+        try
+        {
+            var res = await Mediator.SendAsync(new UpdateSyncPairCommand(
+                Id: _editingPair.Id,
+                ConflictPolicy: _editConflictPolicy,
+                Direction: _editDirection,
+                SyncIntervalMinutes: _editIntervalMinutes,
+                InitialResyncMode: _editResyncMode));
+
+            if (res.IsSuccess && res.Value is not null)
+            {
+                Toasts.ShowSuccess("Pair Updated", $"Saved sync settings for '{res.Value.Name}'.");
+                _editingPair = null;
+                await FetchDataAsync();
+                UiState.NotifyDataMutated();
+            }
+            else
+            {
+                Toasts.ShowError("Update Failed", res.Error?.Message ?? "Failed to update sync pair.");
+            }
+        }
+        finally
+        {
+            _savingEdit = false;
+        }
+    }
+
+    private async Task ConfirmDeletePairAsync()
+    {
+        if (_pendingDeletePair is null || _deletingPair)
+        {
+            return;
+        }
+
+        var target = _pendingDeletePair;
+        _deletingPair = true;
+        try
+        {
+            var res = await Mediator.SendAsync(new DeleteSyncPairCommand(target.Id));
+            if (res.IsSuccess)
+            {
+                Toasts.ShowInfo("Sync Pair Deleted", $"Removed '{target.Name}' and cleaned up its filter file.");
+                _pendingDeletePair = null;
+                await FetchDataAsync();
+                UiState.NotifyDataMutated();
+            }
+            else
+            {
+                _pendingDeletePair = null;
+                Toasts.ShowError("Delete Failed", res.Error?.Message ?? "Failed to delete sync pair.");
+            }
+        }
+        finally
+        {
+            _deletingPair = false;
+        }
+    }
+
+    private void OpenIgnoreRules(Guid pairId)
+    {
+        UiState.SelectedIgnorePairId = pairId;
+        Navigation.NavigateTo("/ignores");
+    }
+
+    private void HandleExternalRefresh()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(async () =>
+        {
+            await FetchDataAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        UiState.DataMutated -= HandleExternalRefresh;
+        DaemonStateNotifier.StateChanged -= HandleExternalRefresh;
+    }
+}

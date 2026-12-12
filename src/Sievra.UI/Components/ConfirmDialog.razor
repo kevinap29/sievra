@@ -1,0 +1,119 @@
+@if (IsOpen)
+{
+    <div class="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="confirm-dialog-title"
+         @onkeydown="HandleKeyDown">
+        <div class="fixed inset-0" @onclick="CancelAsync" aria-hidden="true"></div>
+        <div class="relative z-10 w-full max-w-md rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
+            <div class="px-4 py-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                    <SievraIcon Name="@IconName" Class="@($"w-4 h-4 shrink-0 {IconColorClass}")" />
+                    <h3 id="confirm-dialog-title" class="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">@Title</h3>
+                </div>
+                <button type="button"
+                        disabled="@IsBusy"
+                        @onclick="CancelAsync"
+                        aria-label="Close confirmation dialog"
+                        class="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-40">
+                    <SievraIcon Name="x" Class="w-4 h-4" />
+                </button>
+            </div>
+
+            <div class="p-4 text-xs text-slate-600 dark:text-zinc-300 space-y-2.5 leading-relaxed">
+                <p>@Message</p>
+                @if (!string.IsNullOrWhiteSpace(DetailNote))
+                {
+                    <div class="p-2.5 rounded-lg border font-mono text-2xs @DetailBoxClass">
+                        @DetailNote
+                    </div>
+                }
+            </div>
+
+            <div class="px-4 py-3 bg-slate-50 dark:bg-zinc-950 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-end gap-2">
+                <button type="button"
+                        disabled="@IsBusy"
+                        @onclick="CancelAsync"
+                        class="h-8 px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 disabled:opacity-40">
+                    @CancelText
+                </button>
+                <button type="button"
+                        disabled="@IsBusy"
+                        @onclick="ConfirmAsync"
+                        class="h-8 px-3.5 rounded-lg text-xs font-medium text-white shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50 @ConfirmButtonClass">
+                    @if (IsBusy)
+                    {
+                        <SievraIcon Name="loader-2" Class="w-3.5 h-3.5 animate-spin" />
+                    }
+                    <span>@ConfirmText</span>
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public string Title { get; set; } = "Confirm Action";
+    [Parameter] public string Message { get; set; } = string.Empty;
+    [Parameter] public string? DetailNote { get; set; }
+    [Parameter] public string ConfirmText { get; set; } = "Confirm";
+    [Parameter] public string CancelText { get; set; } = "Cancel";
+    [Parameter] public string Variant { get; set; } = "warning"; // danger | warning | primary
+    [Parameter] public bool IsBusy { get; set; }
+    [Parameter] public EventCallback OnConfirm { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private string IconName => Variant switch
+    {
+        "danger" => "shield-alert",
+        "warning" => "alert-triangle",
+        _ => "info"
+    };
+
+    private string IconColorClass => Variant switch
+    {
+        "danger" => "text-rose-600 dark:text-rose-400",
+        "warning" => "text-amber-600 dark:text-amber-400",
+        _ => "text-teal-600 dark:text-teal-400"
+    };
+
+    private string DetailBoxClass => Variant switch
+    {
+        "danger" => "border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300",
+        "warning" => "border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300",
+        _ => "border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400"
+    };
+
+    private string ConfirmButtonClass => Variant switch
+    {
+        "danger" => "bg-rose-600 hover:bg-rose-700",
+        "warning" => "bg-amber-600 hover:bg-amber-700",
+        _ => "bg-teal-600 hover:bg-teal-700"
+    };
+
+    private async Task ConfirmAsync()
+    {
+        if (!IsBusy && OnConfirm.HasDelegate)
+        {
+            await OnConfirm.InvokeAsync();
+        }
+    }
+
+    private async Task CancelAsync()
+    {
+        if (!IsBusy && OnCancel.HasDelegate)
+        {
+            await OnCancel.InvokeAsync();
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            await CancelAsync();
+        }
+    }
+}

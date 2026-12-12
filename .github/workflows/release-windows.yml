@@ -1,0 +1,180 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer release version without leading v (e.g. 1.0.0 or 1.2.0-beta.1)'
+        required: true
+        type: string
+      publish_release:
+        description: 'Publish GitHub Release via vpk upload github'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  package-windows:
+    name: Build & Package Windows (win-x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK from global.json
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Install .NET MAUI Windows workload
+        shell: pwsh
+        run: dotnet workload install maui-windows
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/Sievra.UI/package-lock.json
+
+      - name: Build offline Tailwind CSS
+        working-directory: src/Sievra.UI
+        shell: pwsh
+        run: |
+          npm ci
+          npm run build
+
+      - name: Resolve and validate release SemVer
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        shell: pwsh
+        run: |
+          if ($env:EVENT_NAME -eq 'push') {
+            $rawTag = $env:REF_NAME
+            $version = $rawTag.TrimStart('v')
+          }
+          else {
+            $version = $env:INPUT_VERSION.Trim().TrimStart('v')
+          }
+
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid SemVer version resolved: '$version'. Expected X.Y.Z or X.Y.Z-prerelease."
+          }
+
+          Write-Host "Resolved release version: $version"
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Fetch and verify pinned rclone.exe
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-rclone.ps1
+
+      - name: Run unit tests (Release)
+        shell: pwsh
+        run: dotnet test tests/Sievra.Tests/Sievra.Tests.csproj -c Release
+
+      - name: Publish Sievra.App (win-x64 self-contained)
+        env:
+          REPO_URL: https://github.com/${{ github.repository }}
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath 'artifacts/publish') {
+            Remove-Item -LiteralPath 'artifacts/publish' -Recurse -Force
+          }
+
+          dotnet publish src/Sievra.App/Sievra.App.csproj `
+            -c Release `
+            -f net10.0-windows10.0.19041.0 `
+            -r win-x64 `
+            --self-contained true `
+            -p:Version="$env:VERSION" `
+            -p:ApplicationDisplayVersion="$env:VERSION" `
+            -p:SievraUpdateFeedUrl="$env:REPO_URL" `
+            -p:AutoFetchRclone=true `
+            -o artifacts/publish
+
+          Copy-Item -LiteralPath 'THIRD-PARTY-NOTICES.txt' -Destination 'artifacts/publish/THIRD-PARTY-NOTICES.txt' -Force
+
+          foreach ($required in @(
+            'artifacts/publish/Sievra.App.exe',
+            'artifacts/publish/tools/rclone/rclone.exe',
+            'artifacts/publish/THIRD-PARTY-NOTICES.txt'
+          )) {
+            if (-not (Test-Path -LiteralPath $required)) {
+              throw "Missing required publish artifact: $required"
+            }
+          }
+
+      - name: Install Velopack CLI (vpk)
+        shell: pwsh
+        run: |
+          dotnet tool install -g vpk
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Download previous GitHub release for delta packages
+        continue-on-error: true
+        env:
+          REPO_URL: https://github.com/${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path 'artifacts/releases' -Force | Out-Null
+          vpk download github `
+            --repoUrl "$env:REPO_URL" `
+            --token "$env:GH_TOKEN" `
+            --outputDir artifacts/releases `
+            --channel win
+
+      - name: Pack Velopack Windows installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath 'src/Sievra.App/Platforms/Windows/appicon.ico')) {
+            throw "Missing required Windows application icon: src/Sievra.App/Platforms/Windows/appicon.ico"
+          }
+
+          vpk pack `
+            --packId Sievra `
+            --packTitle "Sievra" `
+            --packAuthors "Sievra" `
+            --packVersion "$env:VERSION" `
+            --packDir artifacts/publish `
+            --mainExe Sievra.App.exe `
+            --icon src/Sievra.App/Platforms/Windows/appicon.ico `
+            --outputDir artifacts/releases `
+            --runtime win-x64 `
+            --channel win
+
+      - name: Upload installer build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sievra-windows-velopack-${{ env.VERSION }}
+          path: artifacts/releases/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release via Velopack
+        if: github.event_name == 'push' || inputs.publish_release == true
+        env:
+          REPO_URL: https://github.com/${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          vpk upload github `
+            --repoUrl "$env:REPO_URL" `
+            --token "$env:GH_TOKEN" `
+            --outputDir artifacts/releases `
+            --channel win `
+            --releaseName "Sievra v$env:VERSION" `
+            --tag "v$env:VERSION" `
+            --publish

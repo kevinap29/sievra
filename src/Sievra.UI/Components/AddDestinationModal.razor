@@ -1,0 +1,620 @@
+@inject IMediator Mediator
+@inject IFolderPickerService FolderPicker
+@inject ToastService Toasts
+@implements IDisposable
+
+@if (IsOpen)
+{
+    <div class="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="dest-modal-title"
+         @onkeydown="HandleKeyDown">
+        <div class="fixed inset-0" @onclick="CloseAsync" aria-hidden="true"></div>
+        <div class="relative z-10 w-full max-w-lg rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div class="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <SievraIcon Name="server" Class="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                    <h3 id="dest-modal-title" class="text-sm font-semibold text-slate-900 dark:text-zinc-100">Add Backup Destination</h3>
+                </div>
+                <button type="button"
+                        disabled="@_isSubmitting"
+                        @onclick="CloseAsync"
+                        aria-label="Close add destination dialog"
+                        class="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-40">
+                    <SievraIcon Name="x" Class="w-4 h-4" />
+                </button>
+            </div>
+
+            <div class="p-4 space-y-4 overflow-y-auto text-xs">
+                <!-- Provider Category Tabs (Phase 1: Drive, SMB, Local/USB) -->
+                <div class="grid grid-cols-3 gap-2" role="tablist" aria-label="Destination providers">
+                    @foreach (var tab in ProviderTabs)
+                    {
+                        var active = _providerTab == tab.Id;
+                        <button type="button"
+                                role="tab"
+                                aria-selected="@active"
+                                disabled="@(_isSubmitting || _isAuthorizing)"
+                                @onclick="() => SwitchTab(tab.Id)"
+                                class="p-2.5 rounded-lg border text-xs font-medium flex flex-col items-center gap-1 transition-colors disabled:opacity-50
+                                       @(active ? "bg-teal-50 dark:bg-teal-950/50 border-teal-500 text-teal-700 dark:text-teal-300" : "border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800/60")">
+                            <SievraIcon Name="@tab.Icon" Class="w-4 h-4" />
+                            <span>@tab.Label</span>
+                        </button>
+                    }
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(_errorMessage))
+                {
+                    <div class="p-2.5 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                        <SievraIcon Name="shield-alert" Class="w-4 h-4 shrink-0 mt-0.5" />
+                        <span class="break-words">@_errorMessage</span>
+                    </div>
+                }
+
+                <!-- Dynamic Provider Form -->
+                @if (_providerTab == SievraConstants.ProviderTypes.Drive)
+                {
+                    <div class="space-y-3">
+                        <div>
+                            <label for="dest-drive-name" class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Display Name</label>
+                            <input id="dest-drive-name"
+                                   type="text"
+                                   @bind="_driveDisplayName"
+                                   placeholder="Primary Google Drive"
+                                   class="w-full h-8 px-2.5 rounded-lg text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100 outline-none focus:border-teal-500" />
+                        </div>
+
+                        <!-- Collapsible Custom OAuth Client ID / Secret -->
+                        <div class="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 overflow-hidden">
+                            <button type="button"
+                                    @onclick="() => _showCustomOAuth = !_showCustomOAuth"
+                                    class="w-full px-3 py-2 flex items-center justify-between text-2xs font-medium text-slate-600 dark:text-zinc-400 hover:bg-slate-100/70 dark:hover:bg-zinc-900">
+                                <span class="inline-flex items-center gap-1.5">
+                                    <SievraIcon Name="key-round" Class="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                                    Custom Google OAuth Client ID / Secret (Optional)
+                                </span>
+                                <SievraIcon Name="@(_showCustomOAuth ? "chevron-up" : "chevron-down")" Class="w-3.5 h-3.5" />
+                            </button>
+                            @if (_showCustomOAuth)
+                            {
+                                <div class="px-3 pb-3 pt-1.5 border-t border-slate-200/80 dark:border-zinc-800 space-y-2.5">
+                                    <p class="text-2xs text-slate-500 dark:text-zinc-400">
+                                        Leave blank to use rclone's default client, or supply your own Google Cloud OAuth credentials for dedicated API quota.
+                                    </p>
+                                    <div>
+                                        <label for="dest-oauth-client-id" class="block text-2xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Client ID</label>
+                                        <input id="dest-oauth-client-id"
+                                               type="text"
+                                               @bind="_customClientId"
+                                               placeholder="xxxx.apps.googleusercontent.com"
+                                               class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                                    </div>
+                                    <div>
+                                        <label for="dest-oauth-client-secret" class="block text-2xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Client Secret</label>
+                                        <input id="dest-oauth-client-secret"
+                                               type="password"
+                                               @bind="_customClientSecret"
+                                               placeholder="GOCSPX-..."
+                                               class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                                    </div>
+                                </div>
+                            }
+                        </div>
+
+                        <!-- OAuth2 Browser Authorization Box -->
+                        <div class="p-3.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 flex flex-wrap items-center justify-between gap-3">
+                            <div class="min-w-0 flex-1">
+                                <div class="font-medium text-slate-800 dark:text-zinc-200">
+                                    @if (_oauthResult is not null)
+                                    {
+                                        <span>Authorized@(string.IsNullOrWhiteSpace(_oauthResult.AccountEmail) ? string.Empty : $" as {_oauthResult.AccountEmail}")</span>
+                                    }
+                                    else if (_isAuthorizing)
+                                    {
+                                        <span>Waiting for browser sign-in...</span>
+                                    }
+                                    else
+                                    {
+                                        <span>Browser OAuth2 Authentication</span>
+                                    }
+                                </div>
+                                <div class="text-2xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                                    Spawns <span class="font-mono">rclone authorize "drive"</span> safely in your default browser.
+                                </div>
+                            </div>
+
+                            @if (_isAuthorizing)
+                            {
+                                <button type="button"
+                                        @onclick="CancelOAuth"
+                                        class="h-8 px-3 rounded-lg text-xs font-medium bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 hover:bg-rose-100 dark:hover:bg-rose-950 inline-flex items-center gap-1.5 shrink-0">
+                                    <SievraIcon Name="loader-2" Class="w-3.5 h-3.5 animate-spin" />
+                                    <span>Cancel</span>
+                                </button>
+                            }
+                            else
+                            {
+                                <button type="button"
+                                        disabled="@_isSubmitting"
+                                        @onclick="AuthorizeGoogleDriveAsync"
+                                        class="h-8 px-3 rounded-lg text-xs font-medium shrink-0 inline-flex items-center gap-1.5 transition-colors
+                                               @(_oauthResult is not null ? "bg-emerald-600 hover:bg-emerald-700 text-white" : "bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-800 dark:text-zinc-200")">
+                                    @if (_oauthResult is not null)
+                                    {
+                                        <SievraIcon Name="check" Class="w-3.5 h-3.5" />
+                                        <span>Authorized</span>
+                                    }
+                                    else
+                                    {
+                                        <SievraIcon Name="cloud" Class="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                                        <span>Sign in with Google</span>
+                                    }
+                                </button>
+                            }
+                        </div>
+                    </div>
+                }
+                else if (_providerTab == SievraConstants.ProviderTypes.Smb)
+                {
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                            <label for="dest-smb-name" class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Display Name</label>
+                            <input id="dest-smb-name"
+                                   type="text"
+                                   @bind="_smbDisplayName"
+                                   placeholder="Synology NAS (LAN)"
+                                   class="w-full h-8 px-2.5 rounded-lg text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                        </div>
+                        <div>
+                            <label for="dest-smb-host" class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Host / IP Address</label>
+                            <input id="dest-smb-host"
+                                   type="text"
+                                   @bind="_smbHost"
+                                   placeholder="192.168.1.50"
+                                   class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                        </div>
+                        <div>
+                            <label for="dest-smb-share" class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Share Name</label>
+                            <input id="dest-smb-share"
+                                   type="text"
+                                   @bind="_smbShareName"
+                                   placeholder="Backups"
+                                   class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                        </div>
+                        <div>
+                            <label for="dest-smb-port" class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Port</label>
+                            <input id="dest-smb-port"
+                                   type="number"
+                                   min="1"
+                                   max="65535"
+                                   @bind="_smbPort"
+                                   class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                        </div>
+                        <div>
+                            <label for="dest-smb-user" class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Username</label>
+                            <input id="dest-smb-user"
+                                   type="text"
+                                   @bind="_smbUsername"
+                                   placeholder="sievra_backup"
+                                   class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                        </div>
+                        <div>
+                            <label for="dest-smb-pass" class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Password</label>
+                            <input id="dest-smb-pass"
+                                   type="password"
+                                   @bind="_smbPassword"
+                                   placeholder="••••••••"
+                                   class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                        </div>
+                        <div class="sm:col-span-2">
+                            <label for="dest-smb-domain" class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Domain (Optional)</label>
+                            <input id="dest-smb-domain"
+                                   type="text"
+                                   @bind="_smbDomain"
+                                   placeholder="WORKGROUP"
+                                   class="w-full h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="space-y-3">
+                        <div>
+                            <label for="dest-local-name" class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Display Name</label>
+                            <input id="dest-local-name"
+                                   type="text"
+                                   @bind="_localDisplayName"
+                                   placeholder="External USB SSD"
+                                   class="w-full h-8 px-2.5 rounded-lg text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                        </div>
+                        <div>
+                            <label for="dest-local-path" class="block font-medium text-slate-700 dark:text-zinc-300 mb-1">Drive / Folder Path</label>
+                            <div class="flex gap-1.5">
+                                <input id="dest-local-path"
+                                       type="text"
+                                       @bind="_localFolderPath"
+                                       placeholder="E:\SievraBackups"
+                                       class="flex-1 h-8 px-2.5 rounded-lg font-mono text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 outline-none focus:border-teal-500" />
+                                <button type="button"
+                                        disabled="@_isSubmitting"
+                                        @onclick="PickLocalFolderAsync"
+                                        class="h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 shrink-0">
+                                    <SievraIcon Name="folder-open" Class="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                                    <span>Browse...</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                }
+
+                <!-- Disabled Zero-Knowledge Encryption (rclone crypt) Phase 2 Card -->
+                <div class="p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-between gap-3 opacity-75">
+                    <div class="flex items-start gap-2.5 min-w-0">
+                        <SievraIcon Name="shield-check" Class="w-4 h-4 text-slate-400 dark:text-zinc-500 shrink-0 mt-0.5" />
+                        <div class="min-w-0">
+                            <div class="flex items-center gap-1.5 flex-wrap">
+                                <span class="font-semibold text-slate-700 dark:text-zinc-300">Zero-Knowledge Encryption (<span class="font-mono">rclone crypt</span>)</span>
+                                <span class="px-1.5 py-0.5 rounded-full text-2xs font-medium bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400 border border-slate-300/60 dark:border-zinc-700">
+                                    Phase 2 — Requires Recovery Key Export
+                                </span>
+                            </div>
+                            <div class="text-2xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                                Client-side file & filename encryption will unlock once Recovery Key export confirmation is enabled.
+                            </div>
+                        </div>
+                    </div>
+                    <button type="button"
+                            disabled
+                            aria-disabled="true"
+                            aria-label="Zero-Knowledge Encryption unavailable in Phase 1"
+                            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-slate-200 dark:bg-zinc-800 cursor-not-allowed">
+                        <span class="inline-block h-3.5 w-3.5 transform rounded-full bg-white dark:bg-zinc-500 translate-x-1"></span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="px-4 py-3 bg-slate-50 dark:bg-zinc-950 border-t border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+                <span class="text-2xs text-slate-400 dark:text-zinc-500 inline-flex items-center gap-1">
+                    <SievraIcon Name="lock" Class="w-3 h-3" />
+                    Saved in DPAPI-encrypted rclone.conf
+                </span>
+                <div class="flex items-center gap-2">
+                    <button type="button"
+                            disabled="@_isSubmitting"
+                            @onclick="CloseAsync"
+                            class="h-8 px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 disabled:opacity-40">
+                        Cancel
+                    </button>
+                    <button type="button"
+                            disabled="@(_isSubmitting || _isAuthorizing)"
+                            @onclick="SubmitAsync"
+                            class="h-8 px-3.5 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50">
+                        @if (_isSubmitting)
+                        {
+                            <SievraIcon Name="loader-2" Class="w-3.5 h-3.5 animate-spin" />
+                            <span>Connecting...</span>
+                        }
+                        else
+                        {
+                            <SievraIcon Name="plug-zap" Class="w-3.5 h-3.5" />
+                            <span>Connect & Save</span>
+                        }
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<RemoteDto> OnCreated { get; set; }
+
+    private static readonly (string Id, string Label, string Icon)[] ProviderTabs =
+    [
+        (SievraConstants.ProviderTypes.Drive, "Google Drive", "cloud"),
+        (SievraConstants.ProviderTypes.Smb, "NAS SMB", "hard-drive"),
+        (SievraConstants.ProviderTypes.Local, "Local / USB", "usb")
+    ];
+
+    private bool _wasOpen;
+    private string _providerTab = SievraConstants.ProviderTypes.Drive;
+    private string? _errorMessage;
+    private bool _isSubmitting;
+
+    // Google Drive fields
+    private string _driveDisplayName = string.Empty;
+    private bool _showCustomOAuth;
+    private string _customClientId = string.Empty;
+    private string _customClientSecret = string.Empty;
+    private bool _isAuthorizing;
+    private OAuthTokenResultDto? _oauthResult;
+    private CancellationTokenSource? _oauthCts;
+
+    // SMB fields
+    private string _smbDisplayName = string.Empty;
+    private string _smbHost = string.Empty;
+    private string _smbShareName = string.Empty;
+    private int _smbPort = 445;
+    private string _smbUsername = string.Empty;
+    private string _smbPassword = string.Empty;
+    private string _smbDomain = string.Empty;
+
+    // Local / USB fields
+    private string _localDisplayName = string.Empty;
+    private string _localFolderPath = string.Empty;
+
+    protected override void OnParametersSet()
+    {
+        if (IsOpen && !_wasOpen)
+        {
+            ResetForm();
+        }
+        else if (!IsOpen && _wasOpen)
+        {
+            CancelOAuth();
+        }
+
+        _wasOpen = IsOpen;
+    }
+
+    private void ResetForm()
+    {
+        CancelOAuth();
+        _providerTab = SievraConstants.ProviderTypes.Drive;
+        _errorMessage = null;
+        _isSubmitting = false;
+
+        _driveDisplayName = string.Empty;
+        _showCustomOAuth = false;
+        _customClientId = string.Empty;
+        _customClientSecret = string.Empty;
+        _oauthResult = null;
+
+        _smbDisplayName = string.Empty;
+        _smbHost = string.Empty;
+        _smbShareName = string.Empty;
+        _smbPort = 445;
+        _smbUsername = string.Empty;
+        _smbPassword = string.Empty;
+        _smbDomain = string.Empty;
+
+        _localDisplayName = string.Empty;
+        _localFolderPath = string.Empty;
+    }
+
+    private void SwitchTab(string tab)
+    {
+        if (_providerTab == tab)
+        {
+            return;
+        }
+
+        CancelOAuth();
+        _providerTab = tab;
+        _errorMessage = null;
+    }
+
+    private async Task AuthorizeGoogleDriveAsync()
+    {
+        if (_isAuthorizing)
+        {
+            return;
+        }
+
+        _errorMessage = null;
+        _isAuthorizing = true;
+        CancelOAuth();
+        _oauthCts = new CancellationTokenSource();
+
+        try
+        {
+            var result = await Mediator.SendAsync(
+                new AuthorizeGoogleDriveCommand(
+                    string.IsNullOrWhiteSpace(_customClientId) ? null : _customClientId.Trim(),
+                    string.IsNullOrWhiteSpace(_customClientSecret) ? null : _customClientSecret.Trim()),
+                _oauthCts.Token);
+
+            if (result.IsSuccess && result.Value is not null)
+            {
+                _oauthResult = result.Value;
+                if (string.IsNullOrWhiteSpace(_driveDisplayName))
+                {
+                    _driveDisplayName = string.IsNullOrWhiteSpace(result.Value.AccountEmail)
+                        ? "Google Drive"
+                        : $"Google Drive ({result.Value.AccountEmail})";
+                }
+                Toasts.ShowSuccess("Google Account Authorized", "OAuth2 token received safely from browser.");
+            }
+            else if (result.Error?.Code == SievraConstants.ErrorCodes.OAuthCancelled)
+            {
+                Toasts.ShowInfo("Authorization Cancelled", "Google Drive sign-in was cancelled.");
+            }
+            else
+            {
+                _errorMessage = result.Error?.Message ?? "Failed to authorize Google Drive.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            Toasts.ShowInfo("Authorization Cancelled", "Google Drive sign-in was cancelled.");
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = ex.Message;
+        }
+        finally
+        {
+            _isAuthorizing = false;
+            DisposeOAuthCts();
+        }
+    }
+
+    private void CancelOAuth()
+    {
+        if (_oauthCts is not null)
+        {
+            try
+            {
+                _oauthCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
+    private void DisposeOAuthCts()
+    {
+        if (_oauthCts is not null)
+        {
+            _oauthCts.Dispose();
+            _oauthCts = null;
+        }
+    }
+
+    private async Task PickLocalFolderAsync()
+    {
+        try
+        {
+            var picked = await FolderPicker.PickFolderAsync();
+            if (!string.IsNullOrWhiteSpace(picked))
+            {
+                _localFolderPath = picked;
+                if (string.IsNullOrWhiteSpace(_localDisplayName))
+                {
+                    _localDisplayName = $"Local ({UiFormatters.ExtractFolderName(picked)})";
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Folder picker failed: {ex.Message}";
+        }
+    }
+
+    private async Task SubmitAsync()
+    {
+        if (_isSubmitting || _isAuthorizing)
+        {
+            return;
+        }
+
+        _errorMessage = null;
+        _isSubmitting = true;
+
+        try
+        {
+            Result<RemoteDto> result;
+
+            if (_providerTab == SievraConstants.ProviderTypes.Drive)
+            {
+                if (string.IsNullOrWhiteSpace(_driveDisplayName))
+                {
+                    _errorMessage = "Display Name is required.";
+                    return;
+                }
+
+                if (_oauthResult is null)
+                {
+                    _errorMessage = "Please complete 'Sign in with Google' before saving.";
+                    return;
+                }
+
+                result = await Mediator.SendAsync(new AddOAuthRemoteCommand(
+                    DisplayName: _driveDisplayName.Trim(),
+                    TokenJson: _oauthResult.TokenJson,
+                    AccountEmail: _oauthResult.AccountEmail,
+                    CustomClientId: string.IsNullOrWhiteSpace(_customClientId) ? null : _customClientId.Trim(),
+                    CustomClientSecret: string.IsNullOrWhiteSpace(_customClientSecret) ? null : _customClientSecret.Trim()));
+            }
+            else if (_providerTab == SievraConstants.ProviderTypes.Smb)
+            {
+                if (string.IsNullOrWhiteSpace(_smbDisplayName)
+                    || string.IsNullOrWhiteSpace(_smbHost)
+                    || string.IsNullOrWhiteSpace(_smbShareName)
+                    || string.IsNullOrWhiteSpace(_smbUsername))
+                {
+                    _errorMessage = "Display Name, Host, Share Name, and Username are required.";
+                    return;
+                }
+
+                var port = _smbPort is >= 1 and <= 65535 ? _smbPort : 445;
+                result = await Mediator.SendAsync(new AddSmbRemoteCommand(
+                    DisplayName: _smbDisplayName.Trim(),
+                    Host: _smbHost.Trim(),
+                    ShareName: _smbShareName.Trim(),
+                    Port: port,
+                    Username: _smbUsername.Trim(),
+                    Password: _smbPassword,
+                    Domain: string.IsNullOrWhiteSpace(_smbDomain) ? null : _smbDomain.Trim()));
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(_localDisplayName) || string.IsNullOrWhiteSpace(_localFolderPath))
+                {
+                    _errorMessage = "Display Name and Drive / Folder Path are required.";
+                    return;
+                }
+
+                result = await Mediator.SendAsync(new AddLocalRemoteCommand(
+                    DisplayName: _localDisplayName.Trim(),
+                    FolderPath: _localFolderPath.Trim()));
+            }
+
+            if (result.IsFailure || result.Value is null)
+            {
+                _errorMessage = result.Error?.Message ?? "Failed to create destination.";
+                return;
+            }
+
+            Toasts.ShowSuccess("Destination Connected", $"'{result.Value.DisplayName}' saved in encrypted rclone.conf.");
+
+            if (OnCreated.HasDelegate)
+            {
+                await OnCreated.InvokeAsync(result.Value);
+            }
+
+            await CloseAsync();
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = ex.Message;
+        }
+        finally
+        {
+            _isSubmitting = false;
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        if (_isSubmitting)
+        {
+            return;
+        }
+
+        CancelOAuth();
+        if (OnClose.HasDelegate)
+        {
+            await OnClose.InvokeAsync();
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            await CloseAsync();
+        }
+    }
+
+    public void Dispose()
+    {
+        CancelOAuth();
+        DisposeOAuthCts();
+    }
+}

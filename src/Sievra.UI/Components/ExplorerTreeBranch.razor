@@ -1,0 +1,61 @@
+@foreach (var folder in Folders)
+{
+    var isExpanded = ExpandedPaths.Contains(folder.FullPath);
+    var isLoading = LoadingPaths.Contains(folder.FullPath);
+    var isActive = string.Equals(CurrentPath, folder.FullPath, StringComparison.OrdinalIgnoreCase);
+    var isPairRoot = SyncPairRootPaths.Contains(folder.FullPath);
+    var hasChildren = ChildrenMap.TryGetValue(folder.FullPath, out var childList) ? childList.Count > 0 : true;
+
+    <div>
+        <div @onclick="() => OnNavigate.InvokeAsync(folder)"
+             style="padding-left:@(Depth * 14 + 8)px"
+             class="flex items-center gap-1.5 py-1 pr-2 rounded-md text-xs cursor-pointer transition-colors @(isActive ? "bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 font-medium" : "text-slate-700 dark:text-zinc-300 hover:bg-slate-200/60 dark:hover:bg-zinc-800/60")">
+            <button type="button"
+                    @onclick="() => OnToggleExpand.InvokeAsync(folder)"
+                    @onclick:stopPropagation="true"
+                    aria-label="@($"Toggle {folder.Name}")"
+                    class="w-4 h-4 flex items-center justify-center rounded hover:bg-slate-300/60 dark:hover:bg-zinc-700/60 shrink-0 @(!hasChildren && !folder.IsProtected ? "invisible" : string.Empty)">
+                @if (isLoading)
+                {
+                    <SievraIcon Name="loader-2" Class="w-3 h-3 animate-spin text-teal-500" />
+                }
+                else
+                {
+                    <SievraIcon Name="@(isExpanded ? "chevron-down" : "chevron-right")" Class="w-3 h-3 text-slate-400" />
+                }
+            </button>
+            <SievraIcon Name="@(folder.IsProtected ? "folder-lock" : "folder")"
+                        Class="@($"w-3.5 h-3.5 shrink-0 {(folder.IsProtected ? "text-rose-500" : "text-teal-600 dark:text-teal-400")}")" />
+            <span class="truncate flex-1">@folder.Name</span>
+            @if (isPairRoot)
+            {
+                <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0" title="Synced Folder Root"></span>
+            }
+        </div>
+
+        @if (isExpanded && ChildrenMap.TryGetValue(folder.FullPath, out var nested) && nested.Count > 0)
+        {
+            <ExplorerTreeBranch Folders="@nested"
+                                Depth="@(Depth + 1)"
+                                CurrentPath="@CurrentPath"
+                                ExpandedPaths="@ExpandedPaths"
+                                LoadingPaths="@LoadingPaths"
+                                ChildrenMap="@ChildrenMap"
+                                SyncPairRootPaths="@SyncPairRootPaths"
+                                OnNavigate="@OnNavigate"
+                                OnToggleExpand="@OnToggleExpand" />
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<FileSystemEntryDto> Folders { get; set; } = [];
+    [Parameter] public int Depth { get; set; } = 1;
+    [Parameter] public string CurrentPath { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public HashSet<string> ExpandedPaths { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    [Parameter, EditorRequired] public HashSet<string> LoadingPaths { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    [Parameter, EditorRequired] public Dictionary<string, IReadOnlyList<FileSystemEntryDto>> ChildrenMap { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    [Parameter, EditorRequired] public HashSet<string> SyncPairRootPaths { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    [Parameter] public EventCallback<FileSystemEntryDto> OnNavigate { get; set; }
+    [Parameter] public EventCallback<FileSystemEntryDto> OnToggleExpand { get; set; }
+}

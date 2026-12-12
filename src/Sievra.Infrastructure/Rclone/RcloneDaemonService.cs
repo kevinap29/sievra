@@ -40,6 +40,7 @@ public sealed class RcloneDaemonService(
 {
     public const string HealthCheckEndpoint = "/rc/noopauth";
     public const int MaxWatchdogRestartAttempts = 5;
+    public const int MaxConsecutiveHealthCheckFailures = 2;
 
     private const int MaxFailureBodySnippetLength = 200;
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
@@ -287,6 +288,15 @@ public sealed class RcloneDaemonService(
 
     public async Task StopAsync(CancellationToken ct = default)
     {
+        // Signal intentional stop and cancel any in-flight watchdog recovery BEFORE waiting on _lifecycleLock
+        // so shutdown does not block behind a 10s WaitForDaemonReadyAsync retry.
+        _intentionalStop = true;
+        var earlyWatchdogCts = _watchdogCts;
+        if (earlyWatchdogCts is not null)
+        {
+            try { await earlyWatchdogCts.CancelAsync().ConfigureAwait(false); } catch (ObjectDisposedException) { /* already disposed */ }
+        }
+
         await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -472,6 +482,9 @@ public sealed class RcloneDaemonService(
         var seconds = Math.Min(60, 2 * (1 << (clamped - 1)));
         return TimeSpan.FromSeconds(seconds);
     }
+
+    public static bool ShouldTriggerWatchdogRestart(bool processRunning, int consecutivePingFailures)
+        => !processRunning || consecutivePingFailures >= MaxConsecutiveHealthCheckFailures;
 
     public static string FormatStartupHealthCheckFailure(
         string? failureDetail,
@@ -696,6 +709,7 @@ public sealed class RcloneDaemonService(
         {
             try
             {
+                var consecutivePingFailures = 0;
                 using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
                 while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
                 {
@@ -705,7 +719,8 @@ public sealed class RcloneDaemonService(
                     }
 
                     var healthy = false;
-                    if (IsRunning && _endpointUrl is not null && _basicAuthHeaderValue is not null)
+                    var processRunning = IsRunning;
+                    if (processRunning && _endpointUrl is not null && _basicAuthHeaderValue is not null)
                     {
                         try
                         {
@@ -720,7 +735,30 @@ public sealed class RcloneDaemonService(
                         }
                     }
 
-                    if (!healthy && !_intentionalStop && !token.IsCancellationRequested)
+                    if (healthy)
+                    {
+                        consecutivePingFailures = 0;
+                        continue;
+                    }
+
+                    if (_intentionalStop || token.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    if (processRunning)
+                    {
+                        consecutivePingFailures++;
+                        if (!ShouldTriggerWatchdogRestart(processRunning: true, consecutivePingFailures))
+                        {
+                            logBuffer.Add(
+                                SievraConstants.LogLevels.Warn,
+                                $"rclone rcd health check ping failed ({consecutivePingFailures}/{MaxConsecutiveHealthCheckFailures}); waiting for next tick before restarting.");
+                            continue;
+                        }
+                    }
+
+                    if (ShouldTriggerWatchdogRestart(processRunning, consecutivePingFailures))
                     {
                         logBuffer.Add(SievraConstants.LogLevels.Warn, "rclone rcd health check failed; attempting automatic restart...");
                         var recovered = false;

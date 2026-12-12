@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Sievra.Contracts;
 using Sievra.Contracts.Remotes;
+using Sievra.Features.SyncPairs;
 using Sievra.Infrastructure.Persistence;
 using Sievra.Infrastructure.Rclone;
 using Sievra.Shared.Kernel.Mediator;
@@ -19,6 +20,13 @@ public sealed class BrowseRemoteFoldersHandler(
         BrowseRemoteFoldersQuery request,
         CancellationToken ct = default)
     {
+        if (PathOverlapValidator.HasTraversalSegments(request.SubPath))
+        {
+            return Result<IReadOnlyList<RemoteFolderDto>>.Failure(
+                SievraConstants.ErrorCodes.ValidationFailed,
+                "Remote subfolder path cannot contain '.' or '..' traversal segments.");
+        }
+
         await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var remote = await db.StorageRemotes
             .AsNoTracking()
@@ -59,6 +67,13 @@ public sealed class BrowseRemoteFoldersHandler(
             || sanitizedName.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) >= 0)
         {
             return Result<RemoteFolderDto>.Failure(SievraConstants.ErrorCodes.ValidationFailed, "Folder name contains invalid characters.");
+        }
+
+        if (PathOverlapValidator.HasTraversalSegments(request.SubPath))
+        {
+            return Result<RemoteFolderDto>.Failure(
+                SievraConstants.ErrorCodes.ValidationFailed,
+                "Remote subfolder path cannot contain '.' or '..' traversal segments.");
         }
 
         await using var db = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);

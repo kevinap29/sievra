@@ -32,14 +32,15 @@ public sealed class DeleteSyncPairHandler(
             return Result.Failure(SievraConstants.ErrorCodes.NotFound, "Sync pair not found.");
         }
 
-        await syncOrchestrator.StopPairJobAsync(pair.Id, ct).ConfigureAwait(false);
         watcherCoordinator.RemoveWatcher(pair.Id);
-        dirtyPathTracker.ClearPair(pair.Id);
-        filterCompiler.DeleteFilterFileIfExists(pair.Id);
-        filterCompiler.InvalidatePathCache(pair.LocalPath);
 
         db.SyncPairs.Remove(pair);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
+
+        await syncOrchestrator.StopPairJobAsync(pair.Id, ct).ConfigureAwait(false);
+        dirtyPathTracker.ClearPair(pair.Id);
+        filterCompiler.DeleteFilterFileIfExists(pair.Id);
+        filterCompiler.InvalidatePathCache(pair.LocalPath);
 
         logBuffer.Add(SievraConstants.LogLevels.Info, $"Deleted sync pair '{pair.Name}' ({pair.LocalPath}).");
         stateNotifier.NotifyStateChanged();

@@ -104,9 +104,12 @@ internal sealed class FakeRcloneRcClient : IRcloneRcClient
     public int DeleteConfigCallCount { get; private set; }
     public List<Dictionary<string, object?>> CreatedConfigs { get; } = [];
     public List<(string Endpoint, Dictionary<string, object?> Payload)> StartedJobs { get; } = [];
+    public List<string> DeletedStatsGroups { get; } = [];
+    public List<long> StoppedJobIds { get; } = [];
     public Func<string, Result<RcloneAboutResult>>? AboutHandler { get; set; }
     public Func<string, Dictionary<string, object?>, CancellationToken, Task<Result<long>>>? StartAsyncSyncJobHandler { get; set; }
     public Func<long, CancellationToken, Task<Result<RcloneJobStatus>>>? GetJobStatusHandler { get; set; }
+    public Func<string, CancellationToken, Task<Result<RcloneCoreStats>>>? GetCoreStatsHandler { get; set; }
 
     public Task<Result<JsonDocument>> PostAsync(string endpoint, object? payload, CancellationToken ct = default)
         => Task.FromResult(Result<JsonDocument>.Success(JsonDocument.Parse("{}")));
@@ -156,10 +159,21 @@ internal sealed class FakeRcloneRcClient : IRcloneRcClient
             : Task.FromResult(Result<RcloneJobStatus>.Success(new RcloneJobStatus(jobId, true, true, null, 0.5)));
 
     public Task<Result<RcloneCoreStats>> GetCoreStatsAsync(string group, CancellationToken ct = default)
-        => Task.FromResult(Result<RcloneCoreStats>.Success(new RcloneCoreStats(0, 0, 0, 0, 0, 0, null)));
+        => GetCoreStatsHandler is not null
+            ? GetCoreStatsHandler(group, ct)
+            : Task.FromResult(Result<RcloneCoreStats>.Success(new RcloneCoreStats(0, 0, 0, 0, 0, 0, null)));
+
+    public Task<Result> DeleteStatsGroupAsync(string group, CancellationToken ct = default)
+    {
+        DeletedStatsGroups.Add(group);
+        return Task.FromResult(Result.Success());
+    }
 
     public Task<Result> StopJobAsync(long jobId, CancellationToken ct = default)
-        => Task.FromResult(Result.Success());
+    {
+        StoppedJobIds.Add(jobId);
+        return Task.FromResult(Result.Success());
+    }
 }
 
 internal sealed class FakeSyncOrchestrator : ISyncOrchestrator

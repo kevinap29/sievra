@@ -68,6 +68,7 @@ public sealed class SyncQueueWorker(
     private readonly ConcurrentDictionary<Guid, bool> _pendingRequeuePairs = new();
     private readonly ConcurrentDictionary<Guid, byte> _runningPairs = new();
     private readonly ConcurrentDictionary<Guid, ActiveJobState> _activeJobs = new();
+    private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _startingPairCts = new();
     private readonly ConcurrentDictionary<Guid, byte> _mutatingLocalSyncPairs = new();
     private readonly ConcurrentDictionary<Guid, DateTime> _suppressWatcherUntilUtc = new();
     private readonly Lock _lifecycleLock = new();
@@ -135,6 +136,18 @@ public sealed class SyncQueueWorker(
 
     public async Task StopAsync(CancellationToken ct = default)
     {
+        foreach (var startingCts in _startingPairCts.Values)
+        {
+            try
+            {
+                await startingCts.CancelAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore disposal race.
+            }
+        }
+
         var activeSnapshot = _activeJobs.Values.ToList();
         foreach (var job in activeSnapshot)
         {
@@ -186,6 +199,7 @@ public sealed class SyncQueueWorker(
         }
 
         _activeJobs.Clear();
+        _startingPairCts.Clear();
         _runningPairs.Clear();
         while (_channel.Reader.TryRead(out _))
         {
@@ -248,6 +262,11 @@ public sealed class SyncQueueWorker(
         _queuedPairs.TryRemove(syncPairId, out _);
         _pendingRequeuePairs.TryRemove(syncPairId, out _);
 
+        if (_startingPairCts.TryGetValue(syncPairId, out var startingCts))
+        {
+            try { await startingCts.CancelAsync().ConfigureAwait(false); } catch { /* ignore */ }
+        }
+
         if (_activeJobs.TryGetValue(syncPairId, out var activeJob))
         {
             logBuffer.Add(SievraConstants.LogLevels.Warn, $"Cancelling active sync job #{activeJob.JobId} for pair {syncPairId:D}...");
@@ -264,6 +283,11 @@ public sealed class SyncQueueWorker(
 
     public void Dispose()
     {
+        foreach (var startingCts in _startingPairCts.Values)
+        {
+            try { startingCts.Cancel(); } catch { /* ignore */ }
+        }
+
         foreach (var job in _activeJobs.Values)
         {
             try { job.JobCts.Cancel(); } catch { /* ignore */ }
@@ -280,6 +304,7 @@ public sealed class SyncQueueWorker(
         try { workerCts?.Cancel(); } catch { /* ignore */ }
         workerCts?.Dispose();
         _activeJobs.Clear();
+        _startingPairCts.Clear();
         _runningPairs.Clear();
         while (_channel.Reader.TryRead(out _))
         {
@@ -633,10 +658,12 @@ public sealed class SyncQueueWorker(
         long bytesTransferred = 0;
         RcloneJobStatus? finalStatus = null;
         var cancelled = false;
+        using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _startingPairCts[pair.Id] = jobCts;
 
         try
         {
-            var startJobResult = await rcClient.StartAsyncSyncJobAsync(payload.Endpoint, payload.Body, ct).ConfigureAwait(false);
+            var startJobResult = await rcClient.StartAsyncSyncJobAsync(payload.Endpoint, payload.Body, jobCts.Token).ConfigureAwait(false);
             if (startJobResult.IsFailure)
             {
                 await FinalizeSyncLogFailureAsync(db, pair, syncLog, startJobResult.Error!.Message, SievraConstants.SyncLogStatuses.Failed, ct)
@@ -646,9 +673,23 @@ public sealed class SyncQueueWorker(
 
             jobStarted = true;
             var jobId = startJobResult.Value;
-            using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             SetActiveTransfer(pair.Id, pair.Name, jobId, jobCts, 0, "0 B/s", 0, 0, null);
+            _startingPairCts.TryRemove(pair.Id, out _);
             stateNotifier.NotifyStateChanged();
+
+            if (jobCts.Token.IsCancellationRequested)
+            {
+                try
+                {
+                    await rcClient.StopJobAsync(jobId, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore best-effort stop errors when cancel raced with start.
+                }
+
+                cancelled = true;
+            }
 
             try
             {
@@ -688,6 +729,13 @@ public sealed class SyncQueueWorker(
 
                     if (statusResult.Value!.Finished)
                     {
+                        var finalStatsResult = await rcClient.GetCoreStatsAsync(payload.GroupName, CancellationToken.None).ConfigureAwait(false);
+                        if (finalStatsResult.IsSuccess && finalStatsResult.Value is not null)
+                        {
+                            filesTransferred = Math.Max(filesTransferred, finalStatsResult.Value.Transfers);
+                            bytesTransferred = Math.Max(bytesTransferred, finalStatsResult.Value.Bytes);
+                        }
+
                         finalStatus = statusResult.Value;
                         break;
                     }
@@ -708,6 +756,19 @@ public sealed class SyncQueueWorker(
         }
         finally
         {
+            _startingPairCts.TryRemove(pair.Id, out _);
+            if (jobStarted)
+            {
+                try
+                {
+                    await rcClient.DeleteStatsGroupAsync(payload.GroupName, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore best-effort rclone stats group cleanup errors.
+                }
+            }
+
             if (mutatesLocalDisk)
             {
                 _mutatingLocalSyncPairs.TryRemove(pair.Id, out _);
@@ -734,7 +795,11 @@ public sealed class SyncQueueWorker(
         {
             syncLog.Status = SievraConstants.SyncLogStatuses.Cancelled;
             syncLog.Message = "Sync job cancelled by user.";
-            pair.LastStatus = pair.IsPaused ? SievraConstants.SyncPairStatuses.Paused : SievraConstants.SyncPairStatuses.Pending;
+            pair.LastStatus = pair.IsPaused
+                ? SievraConstants.SyncPairStatuses.Paused
+                : (pair.RequiresResync && isBisync
+                    ? SievraConstants.SyncPairStatuses.ResyncRequired
+                    : SievraConstants.SyncPairStatuses.Pending);
             pair.LastError = null;
             logBuffer.Add(SievraConstants.LogLevels.Warn, $"Sync [{pair.Name}] cancelled.");
         }
@@ -873,7 +938,12 @@ public sealed class SyncQueueWorker(
         syncLog.FinishedUtc = clock.UtcNow;
         syncLog.Status = logStatus;
         syncLog.Message = message;
-        pair.LastStatus = pair.IsPaused ? SievraConstants.SyncPairStatuses.Paused : SievraConstants.SyncPairStatuses.Error;
+        var isBisync = string.Equals(pair.Direction, SievraConstants.SyncDirections.Bisync, StringComparison.OrdinalIgnoreCase);
+        pair.LastStatus = pair.IsPaused
+            ? SievraConstants.SyncPairStatuses.Paused
+            : (pair.RequiresResync && isBisync
+                ? SievraConstants.SyncPairStatuses.ResyncRequired
+                : SievraConstants.SyncPairStatuses.Error);
         pair.LastError = message;
         await db.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);
         await PruneOldSyncLogsAsync(db, pair.Id, CancellationToken.None).ConfigureAwait(false);

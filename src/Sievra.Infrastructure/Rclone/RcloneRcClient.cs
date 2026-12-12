@@ -40,6 +40,7 @@ public interface IRcloneRcClient
     Task<Result<long>> StartAsyncSyncJobAsync(string endpoint, Dictionary<string, object?> payload, CancellationToken ct = default);
     Task<Result<RcloneJobStatus>> GetJobStatusAsync(long jobId, CancellationToken ct = default);
     Task<Result<RcloneCoreStats>> GetCoreStatsAsync(string group, CancellationToken ct = default);
+    Task<Result> DeleteStatsGroupAsync(string group, CancellationToken ct = default);
     Task<Result> StopJobAsync(long jobId, CancellationToken ct = default);
 }
 
@@ -329,6 +330,23 @@ public sealed class RcloneRcClient(
             totalTransfers,
             errors,
             currentFile));
+    }
+
+    public async Task<Result> DeleteStatsGroupAsync(string group, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(group))
+        {
+            return Result.Success();
+        }
+
+        var result = await PostAsync("/core/stats-delete", new { group }, ct).ConfigureAwait(false);
+        if (result.IsFailure)
+        {
+            return Result.Failure(result.Error!);
+        }
+
+        result.Value?.Dispose();
+        return Result.Success();
     }
 
     public async Task<Result> StopJobAsync(long jobId, CancellationToken ct = default)

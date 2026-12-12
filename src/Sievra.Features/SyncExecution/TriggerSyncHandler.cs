@@ -37,6 +37,13 @@ public sealed class TriggerSyncHandler(
             return Result.Failure(SievraConstants.ErrorCodes.NotFound, "Sync pair not found.");
         }
 
+        if (!pair.IsEnabled)
+        {
+            return Result.Failure(
+                SievraConstants.ErrorCodes.ValidationFailed,
+                $"Sync pair '{pair.Name}' is disabled. Enable it before triggering sync.");
+        }
+
         if (pair.IsPaused)
         {
             return Result.Failure(
@@ -71,6 +78,14 @@ public sealed class TriggerSyncHandler(
         var enqueued = 0;
         foreach (var pair in activePairs)
         {
+            if (syncOrchestrator.IsPairQueuedOrRunning(pair.Id))
+            {
+                logBuffer.Add(
+                    SievraConstants.LogLevels.Info,
+                    $"Skipped [{pair.Name}] in Sync All: already queued or syncing.");
+                continue;
+            }
+
             if (string.Equals(pair.Direction, SievraConstants.SyncDirections.Bisync, StringComparison.OrdinalIgnoreCase)
                 && pair.RequiresResync)
             {

@@ -37,9 +37,9 @@ public sealed class TestRemoteConnectionHandler(
 
         var now = clock.UtcNow;
 
-        // Handle Local / USB destination directly if rclone daemon is offline
-        if (string.Equals(remote.ProviderType, SievraConstants.ProviderTypes.Local, StringComparison.OrdinalIgnoreCase)
-            && !daemonService.IsRunning)
+        // Always verify Local / USB destinations directly against the OS filesystem.
+        // rclone's local backend /operations/fsinfo can return 200 OK even when a USB drive is unplugged.
+        if (string.Equals(remote.ProviderType, SievraConstants.ProviderTypes.Local, StringComparison.OrdinalIgnoreCase))
         {
             var exists = !string.IsNullOrWhiteSpace(remote.HostDisplay) && Directory.Exists(remote.HostDisplay);
             if (!exists)
@@ -48,6 +48,7 @@ public sealed class TestRemoteConnectionHandler(
                 remote.LastError = $"Local/USB folder '{remote.HostDisplay}' is not accessible.";
                 remote.LastCheckedUtc = now;
                 await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                logBuffer.Add(SievraConstants.LogLevels.Error, $"Connection test failed for '{remote.DisplayName}': {remote.LastError}");
                 stateNotifier.NotifyStateChanged();
                 return Result<RemoteDto>.Failure(SievraConstants.ErrorCodes.RcloneError, remote.LastError);
             }
@@ -60,8 +61,23 @@ public sealed class TestRemoteConnectionHandler(
             remote.LastError = null;
             remote.LastCheckedUtc = now;
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            logBuffer.Add(
+                SievraConstants.LogLevels.Info,
+                $"Connection test succeeded for '{remote.DisplayName}' (SupportsQuota={remote.SupportsQuota}).");
             stateNotifier.NotifyStateChanged();
             return Result<RemoteDto>.Success(RemoteMappingHelpers.ToDto(remote, remote.SyncPairs.Count));
+        }
+
+        if (!daemonService.IsRunning)
+        {
+            var offlineMsg = daemonService.StartupError ?? "rclone rcd daemon is offline.";
+            remote.Status = SievraConstants.RemoteStatuses.Error;
+            remote.LastError = offlineMsg;
+            remote.LastCheckedUtc = now;
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            logBuffer.Add(SievraConstants.LogLevels.Warn, $"Connection test skipped for '{remote.DisplayName}': {offlineMsg}");
+            stateNotifier.NotifyStateChanged();
+            return Result<RemoteDto>.Failure(SievraConstants.ErrorCodes.DaemonOffline, offlineMsg);
         }
 
         var fsSpec = RclonePayloadBuilder.BuildRemoteRootFsSpec(

@@ -32,9 +32,10 @@
         <!-- Right: Daemon Status Pill + Sync All + Theme Toggle -->
         <div class="flex items-center gap-2">
             @{
-                var isRunning = _daemonStatus?.IsRunning ?? false;
-                var isBinaryMissing = _daemonStatus is not null && !_daemonStatus.IsRcloneBinaryPresent;
-                var endpoint = _daemonStatus?.EndpointDisplay ?? "Offline";
+        var isRunning = _daemonStatus?.IsRunning ?? false;
+        var isBinaryMissing = _daemonStatus is not null && !_daemonStatus.IsRcloneBinaryPresent;
+        var endpoint = _daemonStatus?.EndpointDisplay ?? "Offline";
+        var activeTransfers = ActiveTransfers;
                 var pillClass = isRunning
                     ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-100 dark:hover:bg-emerald-950/70"
                     : isBinaryMissing
@@ -69,7 +70,7 @@
                     }
                     else if (isRunning)
                     {
-                        <span>rclone rcd @endpoint • @(_daemonStatus?.ActiveTransfer is not null ? "Syncing" : "Ready")</span>
+                        <span>rclone rcd @endpoint • @(activeTransfers.Count > 1 ? $"Syncing ({activeTransfers.Count})" : activeTransfers.Count == 1 ? "Syncing" : "Ready")</span>
                     }
                     else if (isBinaryMissing)
                     {
@@ -252,15 +253,24 @@
         </div>
 
         <div class="flex items-center gap-3 shrink-0">
-            @if (_daemonStatus?.ActiveTransfer is { } transfer)
+            @if (ActiveTransfers.Count > 0)
             {
-                <div class="flex items-center gap-2">
-                    <span class="font-mono text-teal-600 dark:text-teal-400 truncate max-w-[160px]">
-                        @transfer.PairName (@transfer.Percentage%)
-                    </span>
-                    <div class="w-20 h-1.5 rounded-full bg-slate-200 dark:bg-zinc-800 overflow-hidden">
-                        <div class="h-full bg-teal-600 dark:bg-teal-500 transition-all duration-150" style="width:@(Math.Clamp(transfer.Percentage, 0, 100))%"></div>
-                    </div>
+                <div class="flex items-center gap-2.5">
+                    @foreach (var transfer in ActiveTransfers)
+                    {
+                        <button type="button"
+                                @key="transfer.SyncPairId"
+                                @onclick='() => NavigateTo("/daemon")'
+                                title="@($"{transfer.PairName}: {transfer.Percentage}% ({transfer.SpeedDisplay}) — Click to view in Daemon & Logs")"
+                                class="flex items-center gap-1.5 hover:opacity-80 transition-opacity">
+                            <span class="font-mono text-teal-600 dark:text-teal-400 truncate max-w-[140px]">
+                                @transfer.PairName (@transfer.Percentage%)
+                            </span>
+                            <div class="w-16 h-1.5 rounded-full bg-slate-200 dark:bg-zinc-800 overflow-hidden">
+                                <div class="h-full bg-teal-600 dark:bg-teal-500 transition-all duration-150" style="width:@(Math.Clamp(transfer.Percentage, 0, 100))%"></div>
+                            </div>
+                        </button>
+                    }
                 </div>
             }
             <span class="font-mono hidden md:inline">@(_daemonStatus?.EndpointDisplay ?? "Offline")</span>
@@ -308,6 +318,13 @@
 
     private bool HasPendingUpdate
         => UpdateService.CurrentStatus.UpdateAvailable || UpdateService.CurrentStatus.IsReadyToApply;
+
+    private IReadOnlyList<ActiveTransferDto> ActiveTransfers
+        => _daemonStatus?.ActiveTransfers is { Count: > 0 } list
+            ? list
+            : _daemonStatus?.ActiveTransfer is { } single
+                ? [single]
+                : [];
 
     protected override async Task OnInitializedAsync()
     {

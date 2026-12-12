@@ -23,9 +23,12 @@ public sealed class ToggleDaemonHandler(
             {
                 return Result<DaemonStatusDto>.Failure(startResult.Error!);
             }
+
+            await syncOrchestrator.StartAsync(ct).ConfigureAwait(false);
         }
         else
         {
+            await syncOrchestrator.StopAsync(ct).ConfigureAwait(false);
             await daemonService.StopAsync(ct).ConfigureAwait(false);
         }
 

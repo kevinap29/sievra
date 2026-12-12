@@ -109,7 +109,9 @@ public sealed class PeriodicSyncScheduler(
             var now = clock.UtcNow;
             foreach (var pair in candidates)
             {
-                if (pair.LastStatus == SievraConstants.SyncPairStatuses.Syncing || syncOrchestrator.IsPairActivelySyncing(pair.Id))
+                if (pair.LastStatus == SievraConstants.SyncPairStatuses.Syncing
+                    || syncOrchestrator.IsPairActivelySyncing(pair.Id)
+                    || syncOrchestrator.IsPairQueuedOrRunning(pair.Id))
                 {
                     continue;
                 }

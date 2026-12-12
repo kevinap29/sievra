@@ -161,12 +161,17 @@ internal sealed class FakeSyncOrchestrator : ISyncOrchestrator
     public List<(Guid PairId, bool ForceResync)> Enqueued { get; } = [];
     public List<Guid> StoppedPairs { get; } = [];
     public HashSet<Guid> ActivelySyncingPairs { get; } = [];
+    public HashSet<Guid> QueuedOrRunningPairs { get; } = [];
+    public int StartCount { get; private set; }
+    public int StopCount { get; private set; }
     public int QueueCount => Enqueued.Count;
     public ActiveTransferDto? ActiveTransfer => null;
+    public IReadOnlyList<ActiveTransferDto> ActiveTransfers => [];
 
     public event Action<PairSyncStateChangedEventArgs>? PairSyncStateChanged;
 
     public bool IsPairActivelySyncing(Guid syncPairId) => ActivelySyncingPairs.Contains(syncPairId);
+    public bool IsPairQueuedOrRunning(Guid syncPairId) => QueuedOrRunningPairs.Contains(syncPairId);
 
     public void SimulatePairSyncStateChanged(Guid pairId, bool requiresResync, string? savedFilterHash)
         => PairSyncStateChanged?.Invoke(new PairSyncStateChangedEventArgs(pairId, requiresResync, savedFilterHash));
@@ -183,8 +188,18 @@ internal sealed class FakeSyncOrchestrator : ISyncOrchestrator
         return Task.FromResult(Result.Success());
     }
 
-    public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
-    public Task StopAsync(CancellationToken ct = default) => Task.CompletedTask;
+    public Task StartAsync(CancellationToken ct = default)
+    {
+        StartCount++;
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken ct = default)
+    {
+        StopCount++;
+        return Task.CompletedTask;
+    }
+
     public void Dispose() { }
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

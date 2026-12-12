@@ -28,10 +28,12 @@ public interface ISyncOrchestrator : IDisposable, IAsyncDisposable
 {
     int QueueCount { get; }
     ActiveTransferDto? ActiveTransfer { get; }
+    IReadOnlyList<ActiveTransferDto> ActiveTransfers { get; }
 
     event Action<PairSyncStateChangedEventArgs>? PairSyncStateChanged;
 
     bool IsPairActivelySyncing(Guid syncPairId);
+    bool IsPairQueuedOrRunning(Guid syncPairId);
     Task<Result> EnqueueAsync(Guid syncPairId, bool forceResync = false, CancellationToken ct = default);
     Task<Result> StopPairJobAsync(Guid syncPairId, CancellationToken ct = default);
     Task StartAsync(CancellationToken ct = default);
@@ -81,6 +83,17 @@ public sealed class SyncQueueWorker(
         _activeJobs.Values
             .OrderBy(j => j.StartedUtc)
             .FirstOrDefault()?.Transfer;
+
+    public IReadOnlyList<ActiveTransferDto> ActiveTransfers =>
+        _activeJobs.Values
+            .OrderBy(j => j.StartedUtc)
+            .Select(j => j.Transfer)
+            .ToList();
+
+    public bool IsPairQueuedOrRunning(Guid syncPairId) =>
+        _runningPairs.ContainsKey(syncPairId)
+        || _queuedPairs.ContainsKey(syncPairId)
+        || _pendingRequeuePairs.ContainsKey(syncPairId);
 
     public bool IsPairActivelySyncing(Guid syncPairId)
     {
@@ -690,6 +703,11 @@ public sealed class SyncQueueWorker(
 
         // Reload fresh entity state before final save to avoid stale state
         await db.Entry(pair).ReloadAsync(CancellationToken.None).ConfigureAwait(false);
+        if (db.Entry(pair).State == EntityState.Detached)
+        {
+            logBuffer.Add(SievraConstants.LogLevels.Info, $"Sync [{pair.Name}] skipped finalizing because pair was deleted.");
+            return;
+        }
 
         syncLog.FinishedUtc = clock.UtcNow;
         syncLog.FilesTransferred = filesTransferred;
@@ -757,6 +775,11 @@ public sealed class SyncQueueWorker(
 
             pair.LastError = errMsg;
             logBuffer.Add(SievraConstants.LogLevels.Error, $"Sync [{pair.Name}] failed: {errMsg}");
+        }
+
+        if (pair.IsPaused)
+        {
+            pair.LastStatus = SievraConstants.SyncPairStatuses.Paused;
         }
 
         await db.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);

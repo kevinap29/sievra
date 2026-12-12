@@ -98,5 +98,6 @@ public sealed class GetDaemonTelemetryHandler(
             DebounceSecondsRemaining: watcherCoordinator.DebounceSecondsRemaining,
             QueueCount: syncOrchestrator.QueueCount,
             ActiveTransfer: syncOrchestrator.ActiveTransfer,
-            StartupError: daemonService.StartupError);
+            StartupError: daemonService.StartupError,
+            ActiveTransfers: syncOrchestrator.ActiveTransfers);
 }

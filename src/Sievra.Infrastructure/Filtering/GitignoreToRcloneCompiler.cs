@@ -106,6 +106,9 @@ public sealed class GitignoreToRcloneCompiler(AppPaths appPaths) : IGitignoreToR
     private readonly ConcurrentDictionary<string, CachedCompilationEntry> _compilationCache =
         new(StringComparer.Ordinal);
 
+    private readonly SemaphoreSlim[] _filterWriteLocks =
+        Enumerable.Range(0, 16).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+
     public ConvertedRuleDto? ConvertLine(string rawLine)
         => ConvertLineCore(rawLine, nestedScopeDir: null, allowExplicitRcloneSyntax: true);
 
@@ -354,11 +357,35 @@ public sealed class GitignoreToRcloneCompiler(AppPaths appPaths) : IGitignoreToR
     {
         appPaths.EnsureDirectoriesExist();
         var finalPath = appPaths.GetFilterFilePath(syncPairId);
-        var tempPath = finalPath + ".tmp";
+        var writeLock = _filterWriteLocks[(syncPairId.GetHashCode() & 0x7FFFFFFF) % _filterWriteLocks.Length];
+        await writeLock.WaitAsync(ct).ConfigureAwait(false);
+        var tempPath = $"{finalPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await File.WriteAllTextAsync(tempPath, compiledFilterText, Utf8NoBom, ct).ConfigureAwait(false);
+            File.Move(tempPath, finalPath, overwrite: true);
+            return finalPath;
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
+            }
+            catch
+            {
+                // Ignore best-effort temp file cleanup errors.
+            }
 
-        await File.WriteAllTextAsync(tempPath, compiledFilterText, Utf8NoBom, ct).ConfigureAwait(false);
-        File.Move(tempPath, finalPath, overwrite: true);
-        return finalPath;
+            throw;
+        }
+        finally
+        {
+            writeLock.Release();
+        }
     }
 
     public void DeleteFilterFileIfExists(Guid syncPairId)

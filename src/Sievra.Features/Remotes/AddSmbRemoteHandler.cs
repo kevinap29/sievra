@@ -44,8 +44,15 @@ public sealed class AddSmbRemoteHandler(
         }
 
         var port = request.Port > 0 ? request.Port : 445;
-        var host = request.Host.Trim();
+        var host = request.Host.Trim().Trim('\\', '/');
         var share = request.ShareName.Trim().Trim('\\', '/');
+        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(share))
+        {
+            return Result<RemoteDto>.Failure(
+                SievraConstants.ErrorCodes.ValidationFailed,
+                "Valid SMB host and share name are required.");
+        }
+
         var hostDisplay = $@"\\{host}\{share}";
         var remoteName = RemoteMappingHelpers.GenerateRcloneRemoteName(SievraConstants.ProviderTypes.Smb, request.DisplayName);
 

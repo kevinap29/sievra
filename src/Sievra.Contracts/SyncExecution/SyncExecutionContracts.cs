@@ -22,7 +22,8 @@ public sealed record DaemonStatusDto(
     int DebounceSecondsRemaining,
     int QueueCount,
     ActiveTransferDto? ActiveTransfer,
-    string? StartupError);
+    string? StartupError,
+    IReadOnlyList<ActiveTransferDto>? ActiveTransfers = null);
 
 public sealed record DaemonLogEntryDto(DateTime TimestampLocal, string Level, string Message);
 

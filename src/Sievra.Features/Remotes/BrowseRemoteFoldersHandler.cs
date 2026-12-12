@@ -163,9 +163,19 @@ public sealed class BrowseRemoteFoldersHandler(
         }
     }
 
-    private static string? ResolveSafeLocalPath(string basePath, string relativeSubPath)
+    public static string? ResolveSafeLocalPath(string basePath, string relativeSubPath)
     {
-        var fullBase = Path.GetFullPath(basePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var trimmedBase = basePath.Trim();
+        if (trimmedBase.Length == 2 && char.IsLetter(trimmedBase[0]) && trimmedBase[1] == ':')
+        {
+            trimmedBase += Path.DirectorySeparatorChar;
+        }
+
+        var rawFullBase = Path.GetFullPath(trimmedBase);
+        var fullBase = rawFullBase.Length > 3
+            ? rawFullBase.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            : rawFullBase;
+
         var combined = string.IsNullOrWhiteSpace(relativeSubPath)
             ? fullBase
             : Path.GetFullPath(Path.Combine(fullBase, relativeSubPath.Replace('/', Path.DirectorySeparatorChar)));
@@ -175,7 +185,9 @@ public sealed class BrowseRemoteFoldersHandler(
             return combined;
         }
 
-        var prefix = fullBase + Path.DirectorySeparatorChar;
+        var prefix = fullBase.EndsWith(Path.DirectorySeparatorChar)
+            ? fullBase
+            : fullBase + Path.DirectorySeparatorChar;
         return combined.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? combined : null;
     }
 }

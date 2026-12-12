@@ -13,6 +13,7 @@ namespace Sievra.Features.SyncPairs;
 public sealed class TogglePauseSyncPairHandler(
     IDbContextFactory<AppDbContext> dbContextFactory,
     IGitignoreToRcloneCompiler filterCompiler,
+    ISyncOrchestrator syncOrchestrator,
     IFileWatcherCoordinator watcherCoordinator,
     IDaemonLogBuffer logBuffer,
     IDaemonStateNotifier stateNotifier)
@@ -51,6 +52,11 @@ public sealed class TogglePauseSyncPairHandler(
         }
 
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        if (pair.IsPaused)
+        {
+            await syncOrchestrator.StopPairJobAsync(pair.Id, ct).ConfigureAwait(false);
+        }
+
         await watcherCoordinator.RefreshWatchersAsync(ct).ConfigureAwait(false);
 
         logBuffer.Add(

@@ -151,6 +151,9 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
         => _watchers.TryGetValue(syncPairId, out var state) ? state.RequiresResync : null;
 
     public static bool IsWatchedIgnoreFilePath(string relativePath)
+        => IsWatchedIgnoreFilePath(relativePath, enabledIgnoreTypes: null);
+
+    public static bool IsWatchedIgnoreFilePath(string relativePath, IReadOnlySet<string>? enabledIgnoreTypes)
     {
         if (string.IsNullOrWhiteSpace(relativePath))
         {
@@ -177,6 +180,11 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
 
         var fileName = segments[^1];
         if (!SupportedIgnoreSet.Contains(fileName))
+        {
+            return false;
+        }
+
+        if (enabledIgnoreTypes is not null && !enabledIgnoreTypes.Contains(fileName))
         {
             return false;
         }
@@ -229,13 +237,13 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
 
             var state = new WatchedPairState(pair, compiled, fsw);
 
-            fsw.Changed += (_, e) => HandleFsEvent(state, e.FullPath);
-            fsw.Created += (_, e) => HandleFsEvent(state, e.FullPath);
-            fsw.Deleted += (_, e) => HandleFsEvent(state, e.FullPath);
+            fsw.Changed += (_, e) => HandleFsEvent(state, e.FullPath, isDeletedOrOldPath: false);
+            fsw.Created += (_, e) => HandleFsEvent(state, e.FullPath, isDeletedOrOldPath: false);
+            fsw.Deleted += (_, e) => HandleFsEvent(state, e.FullPath, isDeletedOrOldPath: true);
             fsw.Renamed += (_, e) =>
             {
-                HandleFsEvent(state, e.OldFullPath);
-                HandleFsEvent(state, e.FullPath);
+                HandleFsEvent(state, e.OldFullPath, isDeletedOrOldPath: true);
+                HandleFsEvent(state, e.FullPath, isDeletedOrOldPath: false);
             };
             fsw.Error += (_, e) =>
             {
@@ -253,7 +261,7 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
         }
     }
 
-    private void HandleFsEvent(WatchedPairState state, string fullPath)
+    private void HandleFsEvent(WatchedPairState state, string fullPath, bool isDeletedOrOldPath = false)
     {
         if (string.IsNullOrWhiteSpace(fullPath))
         {
@@ -273,14 +281,19 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
         }
 
         // Check if root or nested supported ignore file changed (e.g. .gitignore, packages/web/.gitignore)
-        if (state.AutoWatchIgnoreFiles && IsWatchedIgnoreFilePath(relativePath))
+        if (state.AutoWatchIgnoreFiles && IsWatchedIgnoreFilePath(relativePath, state.EnabledIgnoreTypes))
         {
-            _ = Task.Run(() => HandleIgnoreFileChangedAsync(state, relativePath));
+            _ = Task.Run(() => HandleIgnoreFileChangedAsync(state, relativePath, fullPath));
             return;
         }
 
         var isDirectory = Directory.Exists(fullPath);
         var eval = _filterCompiler.EvaluatePath(state.CompiledFilter, relativePath, isDirectory);
+        if (!eval.IsIgnored && isDeletedOrOldPath && !isDirectory && !File.Exists(fullPath))
+        {
+            eval = _filterCompiler.EvaluatePath(state.CompiledFilter, relativePath, isDirectory: true);
+        }
+
         if (eval.IsIgnored)
         {
             return;
@@ -290,11 +303,22 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
         ScheduleDebounce(state);
     }
 
-    private async Task HandleIgnoreFileChangedAsync(WatchedPairState state, string relativeIgnorePath)
+    private async Task HandleIgnoreFileChangedAsync(WatchedPairState state, string relativeIgnorePath, string fullPath)
     {
+        await state.IgnoreRefreshLock.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (state.IsDisposed)
+            {
+                return;
+            }
+
             await Task.Delay(300).ConfigureAwait(false);
+            if (state.IsDisposed)
+            {
+                return;
+            }
+
             await using var db = await _dbContextFactory.CreateDbContextAsync().ConfigureAwait(false);
             var pair = await db.SyncPairs
                 .Include(p => p.IgnoreRules)
@@ -326,10 +350,23 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
                     $"Detected change in '{relativeIgnorePath}' for [{pair.Name}]. Filter hash changed — --resync required.");
                 _stateNotifier.NotifyStateChanged();
             }
+            else if (!state.IsDisposed)
+            {
+                var ignoreEval = _filterCompiler.EvaluatePath(compiled, relativeIgnorePath, isDirectory: false);
+                if (!ignoreEval.IsIgnored)
+                {
+                    _dirtyPathTracker.MarkDirty(state.PairId, fullPath);
+                    ScheduleDebounce(state);
+                }
+            }
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Error processing ignore file change '{RelativePath}' for pair {PairId}.", relativeIgnorePath, state.PairId);
+        }
+        finally
+        {
+            state.IgnoreRefreshLock.Release();
         }
     }
 
@@ -415,11 +452,14 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
     private sealed class WatchedPairState : IDisposable
     {
         private readonly Lock _debounceLock = new();
+        private readonly SemaphoreSlim _ignoreRefreshLock = new(1, 1);
         private readonly FileSystemWatcher _watcher;
         private CancellationTokenSource? _debounceCts;
         private DateTime? _debounceTargetUtc;
         private volatile bool _requiresResync;
+        private volatile bool _isDisposed;
         private string? _savedFilterHash;
+        private IReadOnlySet<string> _enabledIgnoreTypes;
 
         public WatchedPairState(SyncPair pair, CompiledFilterDocument compiled, FileSystemWatcher watcher)
         {
@@ -428,6 +468,7 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
             PairName = pair.Name;
             Direction = pair.Direction;
             AutoWatchIgnoreFiles = pair.AutoWatchIgnoreFiles;
+            _enabledIgnoreTypes = ParseEnabledIgnoreTypesSet(pair.EnabledIgnoreTypesJson);
             _requiresResync = pair.RequiresResync;
             _savedFilterHash = pair.SavedFilterHash;
             CompiledFilter = compiled;
@@ -439,7 +480,10 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
         public string PairName { get; private set; }
         public string Direction { get; private set; }
         public bool AutoWatchIgnoreFiles { get; private set; }
+        public IReadOnlySet<string> EnabledIgnoreTypes => _enabledIgnoreTypes;
         public bool RequiresResync => _requiresResync;
+        public bool IsDisposed => _isDisposed;
+        public SemaphoreSlim IgnoreRefreshLock => _ignoreRefreshLock;
         public string? SavedFilterHash => _savedFilterHash;
         public CompiledFilterDocument CompiledFilter { get; private set; }
 
@@ -448,6 +492,7 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
             PairName = pair.Name;
             Direction = pair.Direction;
             AutoWatchIgnoreFiles = pair.AutoWatchIgnoreFiles;
+            _enabledIgnoreTypes = ParseEnabledIgnoreTypesSet(pair.EnabledIgnoreTypesJson);
             _requiresResync = pair.RequiresResync;
             _savedFilterHash = pair.SavedFilterHash;
             CompiledFilter = compiled;
@@ -495,6 +540,7 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
 
         public void Dispose()
         {
+            _isDisposed = true;
             lock (_debounceLock)
             {
                 try { _debounceCts?.Cancel(); } catch (ObjectDisposedException) { /* already disposed by task */ }
@@ -504,6 +550,26 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
 
             _watcher.EnableRaisingEvents = false;
             _watcher.Dispose();
+        }
+
+        private static IReadOnlySet<string> ParseEnabledIgnoreTypesSet(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return SupportedIgnoreSet;
+            }
+
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<List<string>>(json);
+                return parsed is null
+                    ? SupportedIgnoreSet
+                    : new HashSet<string>(parsed, StringComparer.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return SupportedIgnoreSet;
+            }
         }
     }
 }

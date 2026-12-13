@@ -31,17 +31,30 @@
                 }
             </div>
 
-            <div class="px-4 py-3 bg-slate-50 dark:bg-zinc-950 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-end gap-2">
+            <div class="px-4 py-3 bg-slate-50 dark:bg-zinc-950 border-t border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-end gap-2">
                 <button type="button"
                         disabled="@IsBusy"
                         @onclick="CancelAsync"
-                        class="h-8 px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 disabled:opacity-40">
+                        class="h-8 px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
                     @CancelText
                 </button>
+                @if (!string.IsNullOrWhiteSpace(SecondaryText) && OnSecondary.HasDelegate)
+                {
+                    <button type="button"
+                            disabled="@IsBusy"
+                            @onclick="SecondaryAsync"
+                            class="h-8 px-3 rounded-lg text-xs font-medium border border-teal-200 dark:border-teal-800/70 bg-teal-50/70 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-950/70 text-teal-700 dark:text-teal-300 inline-flex items-center gap-1.5 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                        @if (!string.IsNullOrWhiteSpace(SecondaryIcon))
+                        {
+                            <SievraIcon Name="@SecondaryIcon" Class="w-3.5 h-3.5" />
+                        }
+                        <span>@SecondaryText</span>
+                    </button>
+                }
                 <button type="button"
                         disabled="@IsBusy"
                         @onclick="ConfirmAsync"
-                        class="h-8 px-3.5 rounded-lg text-xs font-medium text-white shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50 @ConfirmButtonClass">
+                        class="h-8 px-3.5 rounded-lg text-xs font-medium text-white shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 @ConfirmButtonClass">
                     @if (IsBusy)
                     {
                         <SievraIcon Name="loader-2" Class="w-3.5 h-3.5 animate-spin" />
@@ -60,9 +73,12 @@
     [Parameter] public string? DetailNote { get; set; }
     [Parameter] public string ConfirmText { get; set; } = "Confirm";
     [Parameter] public string CancelText { get; set; } = "Cancel";
+    [Parameter] public string? SecondaryText { get; set; }
+    [Parameter] public string? SecondaryIcon { get; set; }
     [Parameter] public string Variant { get; set; } = "warning"; // danger | warning | primary
     [Parameter] public bool IsBusy { get; set; }
     [Parameter] public EventCallback OnConfirm { get; set; }
+    [Parameter] public EventCallback OnSecondary { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }
 
     private string IconName => Variant switch
@@ -98,6 +114,14 @@
         if (!IsBusy && OnConfirm.HasDelegate)
         {
             await OnConfirm.InvokeAsync();
+        }
+    }
+
+    private async Task SecondaryAsync()
+    {
+        if (!IsBusy && OnSecondary.HasDelegate)
+        {
+            await OnSecondary.InvokeAsync();
         }
     }
 

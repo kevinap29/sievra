@@ -18,6 +18,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<SyncPair> SyncPairs => Set<SyncPair>();
     public DbSet<IgnoreRule> IgnoreRules => Set<IgnoreRule>();
     public DbSet<SyncLog> SyncLogs => Set<SyncLog>();
+    public DbSet<AppSetting> AppSettings => Set<AppSetting>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -119,6 +120,15 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
                 .WithMany(p => p.Logs)
                 .HasForeignKey(e => e.SyncPairId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AppSetting>(entity =>
+        {
+            entity.ToTable("AppSettings");
+            entity.HasKey(e => e.Key);
+            entity.Property(e => e.Key).ValueGeneratedNever().IsRequired();
+            entity.Property(e => e.Value).IsRequired();
+            entity.Property(e => e.UpdatedUtc).IsRequired().HasConversion(UtcDateTimeConverter);
         });
     }
 

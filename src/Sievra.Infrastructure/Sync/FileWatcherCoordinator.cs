@@ -35,6 +35,7 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
     private readonly IDaemonStateNotifier _stateNotifier;
     private readonly ISystemClock _clock;
     private readonly ILogger<FileWatcherCoordinator> _logger;
+    private readonly ITrayNotificationService? _trayNotificationService;
 
     private readonly ConcurrentDictionary<Guid, WatchedPairState> _watchers = new();
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
@@ -47,7 +48,8 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
         IDaemonLogBuffer logBuffer,
         IDaemonStateNotifier stateNotifier,
         ISystemClock clock,
-        ILogger<FileWatcherCoordinator> logger)
+        ILogger<FileWatcherCoordinator> logger,
+        ITrayNotificationService? trayNotificationService = null)
     {
         _dbContextFactory = dbContextFactory;
         _filterCompiler = filterCompiler;
@@ -57,6 +59,7 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
         _stateNotifier = stateNotifier;
         _clock = clock;
         _logger = logger;
+        _trayNotificationService = trayNotificationService;
 
         _syncOrchestrator.PairSyncStateChanged += OnPairSyncStateChanged;
     }
@@ -322,7 +325,11 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
 
     private async Task HandleIgnoreFileChangedAsync(WatchedPairState state, string relativeIgnorePath, string fullPath)
     {
-        await state.IgnoreRefreshLock.WaitAsync().ConfigureAwait(false);
+        if (!await state.TryEnterIgnoreRefreshAsync().ConfigureAwait(false))
+        {
+            return;
+        }
+
         try
         {
             if (state.IsDisposed)
@@ -365,6 +372,10 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
                 _logBuffer.Add(
                     SievraConstants.LogLevels.Warn,
                     $"Detected change in '{relativeIgnorePath}' for [{pair.Name}]. Filter hash changed — --resync required.");
+                TryNotifyTrayAlert(
+                    "Resync Required",
+                    $"Ignore file '{relativeIgnorePath}' changed in '{pair.Name}'. Confirm --resync to resume automatic sync.",
+                    isError: false);
                 _stateNotifier.NotifyStateChanged();
             }
             else if (!state.IsDisposed)
@@ -383,7 +394,24 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
         }
         finally
         {
-            state.IgnoreRefreshLock.Release();
+            state.ExitIgnoreRefresh();
+        }
+    }
+
+    private void TryNotifyTrayAlert(string title, string message, bool isError)
+    {
+        if (_trayNotificationService is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _trayNotificationService.NotifyAlert(title, message, isError);
+        }
+        catch
+        {
+            // Isolate desktop tray notification failures from file watcher loop.
         }
     }
 
@@ -469,12 +497,15 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
     private sealed class WatchedPairState : IDisposable
     {
         private readonly Lock _debounceLock = new();
+        private readonly Lock _ignoreLockLifecycle = new();
         private readonly SemaphoreSlim _ignoreRefreshLock = new(1, 1);
         private readonly FileSystemWatcher _watcher;
         private CancellationTokenSource? _debounceCts;
         private DateTime? _debounceTargetUtc;
         private volatile bool _requiresResync;
         private volatile bool _isDisposed;
+        private int _activeIgnoreRefreshUsers;
+        private bool _ignoreLockDisposed;
         private string? _savedFilterHash;
         private IReadOnlySet<string> _enabledIgnoreTypes;
 
@@ -500,9 +531,71 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
         public IReadOnlySet<string> EnabledIgnoreTypes => _enabledIgnoreTypes;
         public bool RequiresResync => _requiresResync;
         public bool IsDisposed => _isDisposed;
-        public SemaphoreSlim IgnoreRefreshLock => _ignoreRefreshLock;
         public string? SavedFilterHash => _savedFilterHash;
         public CompiledFilterDocument CompiledFilter { get; private set; }
+
+        public async Task<bool> TryEnterIgnoreRefreshAsync()
+        {
+            SemaphoreSlim sem;
+            lock (_ignoreLockLifecycle)
+            {
+                if (_isDisposed || _ignoreLockDisposed)
+                {
+                    return false;
+                }
+
+                _activeIgnoreRefreshUsers++;
+                sem = _ignoreRefreshLock;
+            }
+
+            try
+            {
+                await sem.WaitAsync().ConfigureAwait(false);
+                if (_isDisposed)
+                {
+                    ExitIgnoreRefresh(lockAcquired: true);
+                    return false;
+                }
+
+                return true;
+            }
+            catch (ObjectDisposedException)
+            {
+                ExitIgnoreRefresh(lockAcquired: false);
+                return false;
+            }
+        }
+
+        public void ExitIgnoreRefresh(bool lockAcquired = true)
+        {
+            if (lockAcquired)
+            {
+                try
+                {
+                    _ignoreRefreshLock.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Ignore disposal race.
+                }
+            }
+
+            bool shouldDisposeNow;
+            lock (_ignoreLockLifecycle)
+            {
+                _activeIgnoreRefreshUsers = Math.Max(0, _activeIgnoreRefreshUsers - 1);
+                shouldDisposeNow = _isDisposed && !_ignoreLockDisposed && _activeIgnoreRefreshUsers == 0;
+                if (shouldDisposeNow)
+                {
+                    _ignoreLockDisposed = true;
+                }
+            }
+
+            if (shouldDisposeNow)
+            {
+                _ignoreRefreshLock.Dispose();
+            }
+        }
 
         public void UpdateMetadata(SyncPair pair, CompiledFilterDocument compiled)
         {
@@ -567,6 +660,21 @@ public sealed class FileWatcherCoordinator : IFileWatcherCoordinator
 
             _watcher.EnableRaisingEvents = false;
             _watcher.Dispose();
+
+            bool shouldDisposeLock;
+            lock (_ignoreLockLifecycle)
+            {
+                shouldDisposeLock = !_ignoreLockDisposed && _activeIgnoreRefreshUsers == 0;
+                if (shouldDisposeLock)
+                {
+                    _ignoreLockDisposed = true;
+                }
+            }
+
+            if (shouldDisposeLock)
+            {
+                _ignoreRefreshLock.Dispose();
+            }
         }
 
         private static IReadOnlySet<string> ParseEnabledIgnoreTypesSet(string? json)

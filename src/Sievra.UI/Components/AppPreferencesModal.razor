@@ -1,0 +1,294 @@
+@inject IMediator Mediator
+@inject IShellExplorerService ShellExplorer
+@inject AppPaths AppPaths
+@inject ToastService Toasts
+
+@if (IsOpen)
+{
+    <div class="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="prefs-modal-title"
+         @onkeydown="HandleKeyDown">
+        <div class="fixed inset-0" @onclick="CloseAsync" aria-hidden="true"></div>
+        <div class="relative z-10 w-full max-w-md rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
+            <!-- Modal Header -->
+            <div class="px-4 py-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <SievraIcon Name="settings" Class="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                    <h3 id="prefs-modal-title" class="text-sm font-semibold text-slate-900 dark:text-zinc-100">App Preferences</h3>
+                </div>
+                <button type="button"
+                        disabled="@_saving"
+                        @onclick="CloseAsync"
+                        aria-label="Close preferences dialog"
+                        class="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                    <SievraIcon Name="x" Class="w-4 h-4" />
+                </button>
+            </div>
+
+            <!-- Modal Body -->
+            <div class="p-4 space-y-4">
+                @if (_loading)
+                {
+                    <div class="py-10 flex flex-col items-center justify-center gap-2 text-xs text-slate-400 dark:text-zinc-500">
+                        <SievraIcon Name="loader-2" Class="w-5 h-5 animate-spin text-teal-500" />
+                        <span>Loading preferences...</span>
+                    </div>
+                }
+                else
+                {
+                    @if (!string.IsNullOrWhiteSpace(_errorMessage))
+                    {
+                        <div class="p-3 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                            <SievraIcon Name="shield-alert" Class="w-4 h-4 shrink-0 mt-0.5" />
+                            <span class="break-words">@_errorMessage</span>
+                        </div>
+                    }
+
+                    <!-- Behavior Switches -->
+                    <div class="space-y-3">
+                        <div class="text-2xs font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Windows Daily-Driver Behavior</div>
+
+                        <!-- Switch 1: Minimize to System Tray -->
+                        <div class="p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-start justify-between gap-3">
+                            <div class="space-y-0.5">
+                                <div class="text-xs font-medium text-slate-900 dark:text-zinc-100">Minimize to System Tray</div>
+                                <p class="text-2xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                                    Closing the window keeps Sievra syncing in the background.
+                                </p>
+                            </div>
+                            <button type="button"
+                                    role="switch"
+                                    disabled="@_saving"
+                                    aria-checked="@(_minimizeToTray ? "true" : "false")"
+                                    aria-label="Minimize to System Tray"
+                                    @onclick="() => _minimizeToTray = !_minimizeToTray"
+                                    class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 @(_minimizeToTray ? "bg-teal-600" : "bg-slate-300 dark:bg-zinc-700")">
+                                <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform @(_minimizeToTray ? "translate-x-4" : "translate-x-0")"></span>
+                            </button>
+                        </div>
+
+                        <!-- Switch 2: Start with Windows -->
+                        <div class="p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-start justify-between gap-3 @(!_isStartupSupported ? "opacity-65" : string.Empty)">
+                            <div class="space-y-0.5">
+                                <div class="text-xs font-medium text-slate-900 dark:text-zinc-100">Start with Windows</div>
+                                <p class="text-2xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                                    Launch silently to System Tray on Windows sign-in via <span class="font-mono">--autostart</span>.
+                                </p>
+                                @if (!_isStartupSupported)
+                                {
+                                    <p class="text-[10px] text-amber-700 dark:text-amber-400">
+                                        Unavailable in the current environment.
+                                    </p>
+                                }
+                            </div>
+                            <button type="button"
+                                    role="switch"
+                                    disabled="@(_saving || !_isStartupSupported)"
+                                    aria-checked="@(_startWithWindows ? "true" : "false")"
+                                    aria-label="Start with Windows"
+                                    @onclick="() => { if (_isStartupSupported) _startWithWindows = !_startWithWindows; }"
+                                    class="relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 @(_startWithWindows ? "bg-teal-600" : "bg-slate-300 dark:bg-zinc-700")">
+                                <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform @(_startWithWindows ? "translate-x-4" : "translate-x-0")"></span>
+                            </button>
+                        </div>
+
+                        <!-- Switch 3: Auto-Maximized on Launch -->
+                        <div class="p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-start justify-between gap-3">
+                            <div class="space-y-0.5">
+                                <div class="text-xs font-medium text-slate-900 dark:text-zinc-100">Auto-Maximized on Launch</div>
+                                <p class="text-2xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                                    Open maximized on normal startup while keeping titlebar &amp; taskbar visible.
+                                </p>
+                            </div>
+                            <button type="button"
+                                    role="switch"
+                                    disabled="@_saving"
+                                    aria-checked="@(_startMaximized ? "true" : "false")"
+                                    aria-label="Auto-Maximized on Launch"
+                                    @onclick="() => _startMaximized = !_startMaximized"
+                                    class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 @(_startMaximized ? "bg-teal-600" : "bg-slate-300 dark:bg-zinc-700")">
+                                <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform @(_startMaximized ? "translate-x-4" : "translate-x-0")"></span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Compact Diagnostics Row -->
+                    <div class="pt-1 space-y-2">
+                        <div class="text-2xs font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">Diagnostics</div>
+                        <div class="p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 flex items-center justify-between gap-3">
+                            <div class="min-w-0">
+                                <div class="text-xs font-medium text-slate-900 dark:text-zinc-100">Rolling File Logs</div>
+                                <div class="text-2xs font-mono text-slate-500 dark:text-zinc-400 truncate" title="@AppPaths.LogsDir">
+                                    @AppPaths.LogsDir
+                                </div>
+                            </div>
+                            <button type="button"
+                                    @onclick="OpenLogsFolder"
+                                    class="h-7 px-2.5 rounded-lg text-2xs font-medium border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                                <SievraIcon Name="folder-open" Class="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                                <span>Open Logs Folder</span>
+                            </button>
+                        </div>
+                    </div>
+                }
+            </div>
+
+            <!-- Modal Footer -->
+            <div class="px-4 py-3 bg-slate-50 dark:bg-zinc-950 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-end gap-2">
+                <button type="button"
+                        disabled="@_saving"
+                        @onclick="CloseAsync"
+                        class="h-8 px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                    Cancel
+                </button>
+                <button type="button"
+                        disabled="@(_loading || _saving)"
+                        @onclick="SaveAsync"
+                        class="h-8 px-4 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                    @if (_saving)
+                    {
+                        <SievraIcon Name="loader-2" Class="w-3.5 h-3.5 animate-spin" />
+                    }
+                    <span>Save Preferences</span>
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private bool _wasOpen;
+    private bool _loading;
+    private bool _saving;
+    private string? _errorMessage;
+
+    private bool _minimizeToTray = true;
+    private bool _startWithWindows;
+    private bool _startMaximized = true;
+    private bool _isStartupSupported = true;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsOpen && !_wasOpen)
+        {
+            _wasOpen = true;
+            await LoadPreferencesAsync();
+        }
+        else if (!IsOpen && _wasOpen)
+        {
+            _wasOpen = false;
+        }
+    }
+
+    private async Task LoadPreferencesAsync()
+    {
+        _loading = true;
+        _errorMessage = null;
+        try
+        {
+            var res = await Mediator.SendAsync(new GetAppPreferencesQuery());
+            if (res.IsSuccess && res.Value is not null)
+            {
+                _minimizeToTray = res.Value.MinimizeToTray;
+                _startWithWindows = res.Value.StartWithWindows;
+                _startMaximized = res.Value.StartMaximized;
+                _isStartupSupported = res.Value.IsStartupRegistrationSupported;
+            }
+            else
+            {
+                _errorMessage = res.Error?.Message ?? "Failed to load application preferences.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Failed to load application preferences: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_loading || _saving)
+        {
+            return;
+        }
+
+        _saving = true;
+        _errorMessage = null;
+        try
+        {
+            var effectiveStartup = _isStartupSupported && _startWithWindows;
+            var res = await Mediator.SendAsync(new UpdateAppPreferencesCommand(
+                MinimizeToTray: _minimizeToTray,
+                StartWithWindows: effectiveStartup,
+                StartMaximized: _startMaximized));
+
+            if (res.IsSuccess && res.Value is not null)
+            {
+                _minimizeToTray = res.Value.MinimizeToTray;
+                _startWithWindows = res.Value.StartWithWindows;
+                _startMaximized = res.Value.StartMaximized;
+                _isStartupSupported = res.Value.IsStartupRegistrationSupported;
+
+                Toasts.ShowSuccess("Preferences Saved", "Windows daily-driver preferences updated.");
+                _saving = false;
+                await CloseAsync(force: true);
+            }
+            else
+            {
+                _errorMessage = res.Error?.Message ?? "Failed to save application preferences.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Failed to save application preferences: {ex.Message}";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private void OpenLogsFolder()
+    {
+        try
+        {
+            AppPaths.EnsureDirectoriesExist();
+            var res = ShellExplorer.OpenFolder(AppPaths.LogsDir);
+            if (res.IsFailure)
+            {
+                Toasts.ShowWarning("Cannot Open Logs Folder", res.Error?.Message ?? "Unable to launch Windows Explorer.");
+            }
+        }
+        catch (Exception ex)
+        {
+            Toasts.ShowError("Cannot Open Logs Folder", ex.Message);
+        }
+    }
+
+    private Task CloseAsync() => CloseAsync(force: false);
+
+    private async Task CloseAsync(bool force)
+    {
+        if ((force || !_saving) && OnClose.HasDelegate)
+        {
+            await OnClose.InvokeAsync();
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            await CloseAsync();
+        }
+    }
+}

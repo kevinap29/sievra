@@ -10,6 +10,9 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/kevinap29/sievra/releases/latest"><img src="https://img.shields.io/github/v/release/kevinap29/sievra?color=0D9488&label=Release" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/.NET-10.0-512BD4.svg" alt=".NET 10" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg" alt="Windows x64" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-0D9488.svg" alt="License: GPL-3.0" /></a>
   <a href="PRIVACY.md"><img src="https://img.shields.io/badge/Privacy-Local--First%20%7C%20Zero%20Telemetry-10B981.svg" alt="Privacy: Local-First" /></a>
   <a href="https://www.paypal.com/paypalme/mainapidev"><img src="https://img.shields.io/badge/Donate-PayPal-00457C.svg" alt="Donate via PayPal" /></a>
@@ -17,10 +20,18 @@
 
 ---
 
-**Sievra** is a free, open-source Windows desktop application (`.NET 10 MAUI Blazor Hybrid`, Unpackaged) for browsing local disks and managing 2-way or 1-way file synchronization across multiple backup destinations (**Google Drive, NAS SMB, and Local/USB Drives** in Phase 1 MVP; S3/R2, SFTP, WebDAV, and `rclone crypt` in Phase 2). Powered by an isolated **`rclone rcd`** sidecar with **Auto-Detect `.gitignore`** smart filtering and **Windows DPAPI** credential protection.
+**Sievra** is a free, open-source, local-first Windows desktop application (`.NET 10 MAUI Blazor Hybrid`, Unpackaged) for browsing local disks and managing 2-way (`bisync`) or 1-way (`copy` / `mirror`) file synchronization across **Google Drive, NAS SMB, and Local/USB Drives** — powered by an isolated **`rclone rcd`** sidecar with **Auto-Detect `.gitignore`** (including nested ignore files) and **Windows DPAPI** credential protection.
 
-## Architecture, Privacy & Documentation
-- Full Architecture Blueprint (v2.0) & Phase 1 / Phase 2 Roadmap: [docs/Sievra-Architecture.md](docs/Sievra-Architecture.md)
+## Key Features
+- **Multi-Destination Sync:** Sync folders with Google Drive (OAuth2 + optional custom Client ID/Secret), NAS SMB shares, and External USB/Local drives with bounded parallel sync jobs (`MaxConcurrentJobs = 2`), real-time `FileSystemWatcher` debounce, and periodic remote pulls.
+- **Smart `.gitignore → rclone` Filtering:** Auto-detects root and nested ignore files (`.gitignore`, `.dockerignore`, `.eslintignore`, `.prettierignore`, `.npmignore`, `.gdignore`), Dev Presets, and Custom Rules with live path testing and SHA-256 filter-hash `--resync` safety guards.
+- **Operational Safety Controls:** **Dry-Run Preview (`--dry-run`)** modal to inspect planned copies/updates/deletes before running `--resync` or `Mirror` syncs, plus a dedicated **Conflict Resolution UI (`/conflicts`)** to review and resolve `.conflict1`/`.conflict2` files safely.
+- **Daily-Driver Windows Desktop:** Single-instance protection, **System Tray** minimize-to-tray (`Open` / `Pause All` / `Preferences` / `Quit`) with tray alerts for conflicts/errors, **Start with Windows (`--autostart`)**, **Auto-Maximized** launch, Windows Sleep/Resume watchdog grace, and scrubbed rolling file logs.
+- **Local-First Security:** Zero telemetry, dynamic localhost port with per-session Basic Auth (`RCLONE_RC_USER`/`RCLONE_RC_PASS`), DPAPI-encrypted `rclone.conf`, and Windows Job Object process isolation.
+
+## Architecture, Changelog & Documentation
+- Release History & Changelog: [CHANGELOG.md](CHANGELOG.md)
+- Full Architecture Blueprint (v2.0) & Shipped vs. Next Roadmap: [docs/Sievra-Architecture.md](docs/Sievra-Architecture.md)
 - Custom Google Drive OAuth Setup Guide: [docs/Google-Drive-Custom-OAuth-Guide.md](docs/Google-Drive-Custom-OAuth-Guide.md)
 - Privacy Policy (Local-First / Zero Telemetry): [PRIVACY.md](PRIVACY.md)
 - Development Guidelines & Project Layout: [AGENTS.md](AGENTS.md)
@@ -46,8 +57,11 @@ dotnet build src/Sievra.App/Sievra.App.csproj -f net10.0-windows10.0.19041.0
 # 4. Run all Unit & Integration Tests
 dotnet test tests/Sievra.Tests/Sievra.Tests.csproj
 
+# 4b. (Optional) Run real-binary rclone.exe E2E filter & dry-run tests
+$env:SIEVRA_RUN_RCLONE_E2E = "1"; dotnet test tests/Sievra.Tests/Sievra.Tests.csproj --filter Category=E2E
+
 # 5. Package Windows Installer (Velopack + auto-fetch rclone.exe + auto-update)
-.\scripts\package-velopack.ps1 -Version 1.0.0 -UpdateFeedUrl "https://github.com/<owner>/<repo>"
+.\scripts\package-velopack.ps1 -Version 1.0.4 -UpdateFeedUrl "https://github.com/kevinap29/sievra"
 ```
 
 ## Windows Installer & Auto-Update (Velopack)

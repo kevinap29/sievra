@@ -1,0 +1,536 @@
+@inject IMediator Mediator
+@implements IDisposable
+
+@if (IsOpen)
+{
+    <div class="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="dryrun-modal-title"
+         @onkeydown="HandleKeyDown">
+        <div class="fixed inset-0" @onclick="CloseAsync" aria-hidden="true"></div>
+        <div class="relative z-10 w-full max-w-3xl max-h-[88vh] rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden">
+            <!-- Modal Header -->
+            <div class="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                    <SievraIcon Name="flask-conical" Class="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+                    <h3 id="dryrun-modal-title" class="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                        Dry-Run Preview: @PairName
+                    </h3>
+                    <span class="@ModeBadgeClass">
+                        @ModeBadgeLabel
+                    </span>
+                </div>
+
+                <button type="button"
+                        @onclick="CloseAsync"
+                        aria-label="Close dry-run preview"
+                        class="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                    <SievraIcon Name="x" Class="w-4 h-4" />
+                </button>
+            </div>
+
+            <!-- Modal Body -->
+            <div class="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
+                @if (_loading)
+                {
+                    <div class="py-16 flex flex-col items-center justify-center gap-2.5 text-xs text-slate-500 dark:text-zinc-400">
+                        <SievraIcon Name="loader-2" Class="w-6 h-6 animate-spin text-teal-600 dark:text-teal-400" />
+                        <div class="font-medium text-slate-700 dark:text-zinc-200">Scanning local &amp; remote trees (--dry-run)...</div>
+                        @if (!string.IsNullOrWhiteSpace(LocalPath) && !string.IsNullOrWhiteSpace(RemoteFullPath))
+                        {
+                            <div class="text-2xs font-mono text-slate-400 dark:text-zinc-500 text-center break-all max-w-xl">
+                                @LocalPath @UiFormatters.GetDirectionArrow(EffectiveDirection) @RemoteFullPath
+                            </div>
+                        }
+                    </div>
+                }
+                else if (!string.IsNullOrWhiteSpace(_errorMessage))
+                {
+                    <div class="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-3">
+                        <div class="flex items-start gap-2 min-w-0">
+                            <SievraIcon Name="shield-alert" Class="w-4 h-4 shrink-0 mt-0.5" />
+                            <span class="break-words">@_errorMessage</span>
+                        </div>
+                        <button type="button"
+                                @onclick="RunDryRunAsync"
+                                class="h-7 px-2.5 rounded-lg border border-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-950 font-medium shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                            Retry
+                        </button>
+                    </div>
+                }
+                else if (_preview is not null)
+                {
+                    var totalChanges = TotalPlannedChanges;
+
+                    @if (totalChanges == 0 && _preview.Items.Count == 0)
+                    {
+                        <div class="py-14 flex flex-col items-center justify-center text-center gap-2.5">
+                            <div class="w-11 h-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center">
+                                <SievraIcon Name="check-circle-2" Class="w-5 h-5" />
+                            </div>
+                            <div class="text-sm font-semibold text-slate-900 dark:text-zinc-100">No Changes Needed</div>
+                            <p class="text-xs text-slate-500 dark:text-zinc-400 max-w-sm">
+                                Local and remote folders are already identical under the active <span class="font-mono">.gitignore</span> rules.
+                            </p>
+                        </div>
+
+                        @if (_preview.IsResync)
+                        {
+                            <div class="px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-900/70 bg-amber-50/80 dark:bg-amber-950/35 text-amber-800 dark:text-amber-300 text-xs flex items-start gap-2">
+                                <SievraIcon Name="alert-triangle" Class="w-4 h-4 shrink-0 mt-0.5" />
+                                <span class="font-medium">No file transfers planned, but running <span class="font-mono">--resync</span> will still refresh the bisync listing baseline.</span>
+                            </div>
+                        }
+
+                        @if (_preview.Warnings.Count > 0)
+                        {
+                            <div class="px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/30 text-2xs text-amber-800 dark:text-amber-300 space-y-1">
+                                @foreach (var warning in _preview.Warnings)
+                                {
+                                    <div class="flex items-start gap-1.5">
+                                        <SievraIcon Name="info" Class="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                        <span class="break-words">@warning</span>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    }
+                    else
+                    {
+                        <!-- KPI Summary Strip -->
+                        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                            <div class="p-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-emerald-700 dark:text-emerald-400">
+                                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-zinc-400">Copy</div>
+                                <div class="text-sm font-semibold font-mono mt-0.5">@_preview.TotalCopies</div>
+                            </div>
+
+                            <div class="p-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-sky-700 dark:text-sky-400">
+                                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-zinc-400">Update</div>
+                                <div class="text-sm font-semibold font-mono mt-0.5">@_preview.TotalUpdates</div>
+                            </div>
+
+                            <div class="@(_preview.TotalDeletes > 0
+                                    ? "p-2.5 rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400"
+                                    : "p-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400")">
+                                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-zinc-400">Delete</div>
+                                <div class="text-sm font-semibold font-mono mt-0.5">@_preview.TotalDeletes</div>
+                            </div>
+
+                            <div class="p-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100">
+                                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-zinc-400">Total Transfer</div>
+                                <div class="text-sm font-semibold font-mono mt-0.5">@UiFormatters.FormatBytes(_preview.TotalBytes)</div>
+                            </div>
+
+                            <div class="p-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100">
+                                <div class="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-zinc-400">Scan Duration</div>
+                                <div class="text-sm font-semibold font-mono mt-0.5">@($"{_preview.DurationSeconds:0.#}s")</div>
+                            </div>
+                        </div>
+
+                        <!-- Safety Warning Banner -->
+                        @if (_preview.TotalDeletes > 0 || _preview.IsResync)
+                        {
+                            var warnClass = _preview.TotalDeletes > 0
+                                ? "border-rose-200 dark:border-rose-900/70 bg-rose-50/80 dark:bg-rose-950/35 text-rose-800 dark:text-rose-300"
+                                : "border-amber-200 dark:border-amber-900/70 bg-amber-50/80 dark:bg-amber-950/35 text-amber-800 dark:text-amber-300";
+                            <div class="px-3 py-2 rounded-lg border text-xs flex items-start gap-2 @warnClass">
+                                <SievraIcon Name="@(_preview.TotalDeletes > 0 ? "shield-alert" : "alert-triangle")" Class="w-4 h-4 shrink-0 mt-0.5" />
+                                <span class="font-medium">
+                                    @if (_preview.TotalDeletes > 0)
+                                    {
+                                        <span>@_preview.TotalDeletes file(s) will be deleted on destination — review carefully before proceeding.</span>
+                                    }
+                                    else
+                                    {
+                                        <span>Bisync <span class="font-mono">--resync</span> will establish a new baseline across both local and remote trees.</span>
+                                    }
+                                </span>
+                            </div>
+                        }
+
+                        <!-- Additional rclone Warnings -->
+                        @if (_preview.Warnings.Count > 0)
+                        {
+                            <div class="px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/30 text-2xs text-amber-800 dark:text-amber-300 space-y-1">
+                                @foreach (var warning in _preview.Warnings)
+                                {
+                                    <div class="flex items-start gap-1.5">
+                                        <SievraIcon Name="alert-triangle" Class="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                        <span class="break-words">@warning</span>
+                                    </div>
+                                }
+                            </div>
+                        }
+
+                        <!-- Truncation Notice -->
+                        @if (_preview.ItemsTruncated)
+                        {
+                            <div class="px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/30 text-2xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                                <SievraIcon Name="info" Class="w-3.5 h-3.5 shrink-0" />
+                                <span>Showing @_preview.Items.Count of @totalChanges.ToString("N0") planned changes (output capped for responsiveness).</span>
+                            </div>
+                        }
+
+                        <!-- Filter Tabs + Search Input -->
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-2xs"
+                                 role="tablist"
+                                 aria-label="Filter planned operations by action">
+                                @foreach (var tab in GetFilterTabs())
+                                {
+                                    var active = string.Equals(_filterAction, tab.Key, StringComparison.OrdinalIgnoreCase);
+                                    <button type="button"
+                                            role="tab"
+                                            aria-selected="@active"
+                                            @onclick="() => _filterAction = tab.Key"
+                                            class="px-2.5 py-1 rounded-md font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 @(active ? "bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-sm" : "text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200")">
+                                        @tab.Label (@tab.Count)
+                                    </button>
+                                }
+                            </div>
+
+                            <div class="relative w-full sm:w-56">
+                                <span class="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-slate-400">
+                                    <SievraIcon Name="search" Class="w-3.5 h-3.5" />
+                                </span>
+                                <input type="text"
+                                       value="@_searchQuery"
+                                       @oninput="e => _searchQuery = e.Value?.ToString() ?? string.Empty"
+                                       placeholder="Filter relative path..."
+                                       aria-label="Filter planned file paths"
+                                       class="w-full h-7 pl-8 pr-2.5 rounded-lg text-xs bg-white dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-slate-800 dark:text-zinc-200 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500" />
+                            </div>
+                        </div>
+
+                        <!-- Scrollable File List Table -->
+                        var filteredItems = GetFilteredItems();
+                        <div class="rounded-xl border border-slate-200 dark:border-zinc-800 overflow-hidden bg-white dark:bg-zinc-950">
+                            <div class="max-h-64 overflow-y-auto">
+                                <table class="w-full text-left border-collapse text-xs">
+                                    <thead class="sticky top-0 bg-slate-50 dark:bg-zinc-900 border-b border-slate-200 dark:border-zinc-800 text-2xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                                        <tr>
+                                            <th class="px-3 py-2">Action</th>
+                                            <th class="px-3 py-2">Relative Path</th>
+                                            <th class="px-3 py-2 text-right">Size</th>
+                                            <th class="px-3 py-2">Detail</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody class="divide-y divide-slate-100 dark:divide-zinc-800/80">
+                                        @if (filteredItems.Count == 0)
+                                        {
+                                            <tr>
+                                                <td colspan="4" class="px-3 py-8 text-center text-xs text-slate-400 dark:text-zinc-500">
+                                                    No planned operations match your current filter.
+                                                </td>
+                                            </tr>
+                                        }
+                                        else
+                                        {
+                                            @foreach (var item in filteredItems)
+                                            {
+                                                <tr class="hover:bg-slate-50 dark:hover:bg-zinc-900/60">
+                                                    <td class="px-3 py-2 whitespace-nowrap">
+                                                        <span class="inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold border @GetActionBadgeClass(item.Action)">
+                                                            @item.Action
+                                                        </span>
+                                                    </td>
+                                                    <td class="px-3 py-2 font-mono text-2xs text-slate-800 dark:text-zinc-200 break-all">
+                                                        @item.RelativePath
+                                                    </td>
+                                                    <td class="px-3 py-2 font-mono text-2xs text-slate-500 dark:text-zinc-400 text-right whitespace-nowrap">
+                                                        @UiFormatters.FormatBytes(item.SizeBytes)
+                                                    </td>
+                                                    <td class="px-3 py-2 text-2xs text-slate-500 dark:text-zinc-400">
+                                                        @item.Detail
+                                                    </td>
+                                                </tr>
+                                            }
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    }
+                }
+            </div>
+
+            <!-- Modal Footer -->
+            <div class="px-4 py-3 bg-slate-50 dark:bg-zinc-950 border-t border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+                <div class="text-2xs text-slate-500 dark:text-zinc-400 font-mono truncate">
+                    @if (_loading)
+                    {
+                        <span>Running rclone dry-run simulation...</span>
+                    }
+                    else if (!string.IsNullOrWhiteSpace(_errorMessage))
+                    {
+                        <span>Dry-run failed • No files were modified</span>
+                    }
+                    else if (_preview is not null)
+                    {
+                        <span>@($"rclone --dry-run completed in {_preview.DurationSeconds:0.#}s • Safe read-only simulation")</span>
+                    }
+                </div>
+
+                <div class="flex items-center gap-2 shrink-0">
+                    <button type="button"
+                            @onclick="CloseAsync"
+                            class="h-8 px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                        Cancel
+                    </button>
+                    <button type="button"
+                            disabled="@IsProceedDisabled"
+                            @onclick="ProceedAsync"
+                            class="h-8 px-3.5 rounded-lg text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                        <SievraIcon Name="play" Class="w-3.5 h-3.5" />
+                        <span>@(EffectiveIsResync ? "Proceed with --resync" : "Proceed with Sync")</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public Guid SyncPairId { get; set; }
+    [Parameter] public string PairName { get; set; } = string.Empty;
+    [Parameter] public string Direction { get; set; } = SievraConstants.SyncDirections.Bisync;
+    [Parameter] public bool ForceResync { get; set; }
+    [Parameter] public string? LocalPath { get; set; }
+    [Parameter] public string? RemoteFullPath { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnProceed { get; set; }
+
+    private bool _wasOpen;
+    private Guid _lastPairId;
+    private bool _lastForceResync;
+    private bool _loading;
+    private bool _proceeding;
+    private string? _errorMessage;
+    private DryRunPreviewDto? _preview;
+    private string _filterAction = "All";
+    private string _searchQuery = string.Empty;
+    private CancellationTokenSource? _cts;
+
+    private bool EffectiveIsResync => _preview?.IsResync ?? ForceResync;
+    private string EffectiveDirection => _preview?.Direction ?? Direction;
+
+    private int TotalPlannedChanges => _preview is null
+        ? 0
+        : _preview.TotalCopies + _preview.TotalUpdates + _preview.TotalDeletes + _preview.TotalOther;
+
+    private bool IsProceedDisabled =>
+        _loading
+        || _proceeding
+        || _preview is null
+        || !string.IsNullOrWhiteSpace(_errorMessage)
+        || (TotalPlannedChanges == 0 && _preview.Items.Count == 0 && !EffectiveIsResync);
+
+    private string ModeBadgeLabel => EffectiveIsResync
+        ? "Bisync --resync"
+        : UiFormatters.GetDirectionLabel(EffectiveDirection);
+
+    private string ModeBadgeClass => EffectiveIsResync
+        ? "px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 text-2xs font-mono shrink-0"
+        : "px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800/60 text-2xs font-mono shrink-0";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsOpen && (!_wasOpen || _lastPairId != SyncPairId || _lastForceResync != ForceResync))
+        {
+            _wasOpen = true;
+            _lastPairId = SyncPairId;
+            _lastForceResync = ForceResync;
+            _filterAction = "All";
+            _searchQuery = string.Empty;
+            await RunDryRunAsync();
+        }
+        else if (!IsOpen && _wasOpen)
+        {
+            _wasOpen = false;
+            CancelPendingRun();
+        }
+    }
+
+    private async Task RunDryRunAsync()
+    {
+        CancelPendingRun();
+        if (SyncPairId == Guid.Empty)
+        {
+            _errorMessage = "Invalid sync pair selected for dry-run preview.";
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _cts = cts;
+        _loading = true;
+        _errorMessage = null;
+        _preview = null;
+        StateHasChanged();
+
+        try
+        {
+            var res = await Mediator.SendAsync(new RunDryRunPreviewCommand(SyncPairId, ForceResync), cts.Token);
+            if (cts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (res.IsSuccess && res.Value is not null)
+            {
+                _preview = res.Value;
+            }
+            else
+            {
+                _errorMessage = res.Error?.Message ?? "Dry-run preview failed.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled cleanly on modal close or re-trigger.
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Dry-run preview failed: {ex.Message}";
+        }
+        finally
+        {
+            if (ReferenceEquals(_cts, cts))
+            {
+                _loading = false;
+            }
+        }
+    }
+
+    private IReadOnlyList<(string Key, string Label, int Count)> GetFilterTabs()
+    {
+        if (_preview is null)
+        {
+            return [];
+        }
+
+        var tabs = new List<(string Key, string Label, int Count)>
+        {
+            ("All", "All", TotalPlannedChanges),
+            (SievraConstants.DryRunActions.Copy, "Copy", _preview.TotalCopies),
+            (SievraConstants.DryRunActions.Update, "Update", _preview.TotalUpdates),
+            (SievraConstants.DryRunActions.Delete, "Delete", _preview.TotalDeletes)
+        };
+
+        var otherCount = _preview.TotalOther;
+        if (otherCount > 0)
+        {
+            tabs.Add(("Other", "Other", otherCount));
+        }
+
+        return tabs;
+    }
+
+    private IReadOnlyList<DryRunChangeItemDto> GetFilteredItems()
+    {
+        if (_preview is null)
+        {
+            return [];
+        }
+
+        var query = _searchQuery.Trim();
+        return _preview.Items
+            .Where(item =>
+            {
+                var matchesTab = _filterAction switch
+                {
+                    "All" => true,
+                    "Other" => !string.Equals(item.Action, SievraConstants.DryRunActions.Copy, StringComparison.OrdinalIgnoreCase)
+                               && !string.Equals(item.Action, SievraConstants.DryRunActions.Update, StringComparison.OrdinalIgnoreCase)
+                               && !string.Equals(item.Action, SievraConstants.DryRunActions.Delete, StringComparison.OrdinalIgnoreCase),
+                    _ => string.Equals(item.Action, _filterAction, StringComparison.OrdinalIgnoreCase)
+                };
+
+                if (!matchesTab)
+                {
+                    return false;
+                }
+
+                if (string.IsNullOrEmpty(query))
+                {
+                    return true;
+                }
+
+                return item.RelativePath.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || item.Detail.Contains(query, StringComparison.OrdinalIgnoreCase);
+            })
+            .ToList();
+    }
+
+    private static string GetActionBadgeClass(string action) => action switch
+    {
+        SievraConstants.DryRunActions.Delete => "bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800/60",
+        SievraConstants.DryRunActions.Update => "bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border-sky-200 dark:border-sky-800/60",
+        SievraConstants.DryRunActions.Copy => "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/60",
+        _ => "bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700"
+    };
+
+    private async Task ProceedAsync()
+    {
+        if (IsProceedDisabled)
+        {
+            return;
+        }
+
+        _proceeding = true;
+        try
+        {
+            CancelPendingRun();
+            if (OnProceed.HasDelegate)
+            {
+                await OnProceed.InvokeAsync();
+            }
+        }
+        finally
+        {
+            _proceeding = false;
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        CancelPendingRun();
+        if (OnClose.HasDelegate)
+        {
+            await OnClose.InvokeAsync();
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            await CloseAsync();
+        }
+    }
+
+    private void CancelPendingRun()
+    {
+        if (_cts is not null)
+        {
+            try
+            {
+                _cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                _cts.Dispose();
+                _cts = null;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        CancelPendingRun();
+    }
+}

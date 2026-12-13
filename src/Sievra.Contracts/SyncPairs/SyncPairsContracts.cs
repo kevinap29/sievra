@@ -50,4 +50,6 @@ public sealed record UpdateSyncPairCommand(
 
 public sealed record TogglePauseSyncPairCommand(Guid Id) : IRequest<Result<SyncPairDto>>;
 
+public sealed record TogglePauseAllSyncPairsCommand(bool PauseAll) : IRequest<Result<int>>;
+
 public sealed record DeleteSyncPairCommand(Guid Id) : IRequest<Result>;

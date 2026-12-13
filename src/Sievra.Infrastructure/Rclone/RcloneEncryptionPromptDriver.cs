@@ -295,7 +295,7 @@ public static class RcloneEncryptionPromptDriver
             return string.Empty;
         }
 
-        var sanitized = rawOutput;
+        var sanitized = DaemonLogBuffer.StripAnsiEscapeCodes(rawOutput);
         if (!string.IsNullOrEmpty(masterKey))
         {
             sanitized = sanitized.Replace(masterKey, RedactedPlaceholder, StringComparison.Ordinal);

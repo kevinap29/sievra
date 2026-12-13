@@ -2,6 +2,8 @@ namespace Sievra.UI.Services;
 
 public sealed class WorkspaceUiState
 {
+    private volatile bool _pendingOpenPreferences;
+
     public string? PendingExplorerPath { get; private set; }
     public Guid? SelectedIgnorePairId { get; set; }
     public string CurrentDriveSummary { get; private set; } = "Scanning drives...";
@@ -10,6 +12,7 @@ public sealed class WorkspaceUiState
     public event Action<string?>? OpenAddSyncFolderRequested;
     public event Action? OpenAddDestinationRequested;
     public event Action? OpenAboutRequested;
+    public event Action? OpenPreferencesRequested;
     public event Action? DataMutated;
     public event Action? DriveSummaryChanged;
 
@@ -34,6 +37,19 @@ public sealed class WorkspaceUiState
 
     public void RequestOpenAbout()
         => OpenAboutRequested?.Invoke();
+
+    public void RequestOpenPreferences()
+    {
+        _pendingOpenPreferences = true;
+        OpenPreferencesRequested?.Invoke();
+    }
+
+    public bool ConsumePendingOpenPreferences()
+    {
+        var pending = _pendingOpenPreferences;
+        _pendingOpenPreferences = false;
+        return pending;
+    }
 
     public void NotifyDataMutated()
         => DataMutated?.Invoke();

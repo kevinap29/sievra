@@ -1,6 +1,8 @@
 @page "/daemon"
 @inject IMediator Mediator
 @inject IDaemonStateNotifier DaemonStateNotifier
+@inject IShellExplorerService ShellExplorer
+@inject AppPaths AppPaths
 @inject ToastService Toasts
 @implements IDisposable
 
@@ -13,13 +15,23 @@
                 Live monitor for <span class="font-mono">rclone rcd</span>, <span class="font-mono">FileSystemWatcher</span>, and <span class="font-mono">Channel&lt;SyncRequest&gt;</span>.
             </p>
         </div>
-        <button type="button"
-                disabled="@_refreshing"
-                @onclick="RefreshAllAsync"
-                class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 disabled:opacity-50">
-            <SievraIcon Name="refresh-cw" Class="@($"w-3.5 h-3.5 {(_refreshing ? "animate-spin" : string.Empty)}")" />
-            <span>Refresh</span>
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+            <button type="button"
+                    @onclick="OpenLogsFolder"
+                    title="@($"Open rolling log files in Windows Explorer ({AppPaths.LogsDir})")"
+                    class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                <SievraIcon Name="folder-open" Class="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                <span>Open Logs Folder</span>
+            </button>
+
+            <button type="button"
+                    disabled="@_refreshing"
+                    @onclick="RefreshAllAsync"
+                    class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                <SievraIcon Name="refresh-cw" Class="@($"w-3.5 h-3.5 {(_refreshing ? "animate-spin" : string.Empty)}")" />
+                <span>Refresh</span>
+            </button>
+        </div>
     </div>
 
     <!-- Missing rclone.exe Binary Notice -->
@@ -400,6 +412,23 @@
     {
         _logLevelFilter = string.IsNullOrWhiteSpace(level) ? "All" : level;
         await RefreshLogsOnlyAsync();
+    }
+
+    private void OpenLogsFolder()
+    {
+        try
+        {
+            AppPaths.EnsureDirectoriesExist();
+            var res = ShellExplorer.OpenFolder(AppPaths.LogsDir);
+            if (res.IsFailure)
+            {
+                Toasts.ShowWarning("Cannot Open Logs Folder", res.Error?.Message ?? "Unable to launch Windows Explorer.");
+            }
+        }
+        catch (Exception ex)
+        {
+            Toasts.ShowError("Cannot Open Logs Folder", ex.Message);
+        }
     }
 
     private async Task ClearLogsAsync()

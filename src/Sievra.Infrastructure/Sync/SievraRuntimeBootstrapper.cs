@@ -5,6 +5,7 @@ using Sievra.Contracts.Platform;
 using Sievra.Infrastructure.Persistence;
 using Sievra.Infrastructure.Rclone;
 using Sievra.Shared.Kernel.Abstractions;
+using Sievra.Shared.Kernel.Paths;
 
 namespace Sievra.Infrastructure.Sync;
 
@@ -25,7 +26,8 @@ public sealed class SievraRuntimeBootstrapper(
     IPeriodicSyncScheduler periodicSyncScheduler,
     IDaemonLogBuffer logBuffer,
     IDaemonStateNotifier stateNotifier,
-    ILogger<SievraRuntimeBootstrapper> logger) : ISievraRuntimeBootstrapper
+    ILogger<SievraRuntimeBootstrapper> logger,
+    AppPaths? appPaths = null) : ISievraRuntimeBootstrapper
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private volatile bool _isInitialized;
@@ -147,6 +149,55 @@ public sealed class SievraRuntimeBootstrapper(
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
             var summary = $"Recovered {stuckPairs.Count} interrupted sync pair(s) and {incompleteLogs.Count} incomplete sync log(s) from a previous shutdown.";
             logger.LogWarning("{RecoverySummary}", summary);
+            logBuffer.Add(SievraConstants.LogLevels.Warn, summary);
+        }
+
+        CleanupStaleBisyncLockFiles();
+    }
+
+    private void CleanupStaleBisyncLockFiles()
+    {
+        var workDir = appPaths?.BisyncWorkDir;
+        if (string.IsNullOrWhiteSpace(workDir) || !Directory.Exists(workDir))
+        {
+            return;
+        }
+
+        string[] lockFiles;
+        try
+        {
+            lockFiles = Directory.GetFiles(workDir, "*.lck", SearchOption.TopDirectoryOnly);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Could not scan bisync workdir '{WorkDir}' for stale lock files.", workDir);
+            return;
+        }
+
+        var removedCount = 0;
+        foreach (var lockFile in lockFiles)
+        {
+            try
+            {
+                var attrs = File.GetAttributes(lockFile);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                {
+                    continue;
+                }
+
+                File.Delete(lockFile);
+                removedCount++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(ex, "Could not remove stale bisync lock file '{LockFile}'.", Path.GetFileName(lockFile));
+            }
+        }
+
+        if (removedCount > 0)
+        {
+            var summary = $"Removed {removedCount} stale bisync lock file(s) from a previous interrupted run.";
+            logger.LogWarning("{LockCleanupSummary}", summary);
             logBuffer.Add(SievraConstants.LogLevels.Warn, summary);
         }
     }

@@ -28,6 +28,7 @@ public interface IRcloneDaemonService : IDisposable, IAsyncDisposable
 
     Task<Result> StartAsync(CancellationToken ct = default);
     Task StopAsync(CancellationToken ct = default);
+    void NotifySystemResume(TimeSpan gracePeriod);
 }
 
 public sealed class RcloneDaemonService(
@@ -58,6 +59,7 @@ public sealed class RcloneDaemonService(
     private string? _startupError;
     private string? _basicAuthHeaderValue;
     private int? _processId;
+    private long _resumeGraceUntilUtcTicks;
 
     public bool IsRunning
     {
@@ -98,6 +100,39 @@ public sealed class RcloneDaemonService(
 
     public Task<Result> StartAsync(CancellationToken ct = default)
         => StartInternalAsync(ct, isAutoRestart: false);
+
+    public void NotifySystemResume(TimeSpan gracePeriod)
+    {
+        if (gracePeriod <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        var graceUntilTicks = DateTime.UtcNow.Add(gracePeriod).Ticks;
+        long current;
+        do
+        {
+            current = Interlocked.Read(ref _resumeGraceUntilUtcTicks);
+            if (graceUntilTicks <= current)
+            {
+                return;
+            }
+        }
+        while (Interlocked.CompareExchange(ref _resumeGraceUntilUtcTicks, graceUntilTicks, current) != current);
+
+        logBuffer.Add(
+            SievraConstants.LogLevels.Info,
+            $"System resume detected; deferring watchdog restarts for running rclone sidecar for {(int)Math.Ceiling(gracePeriod.TotalSeconds)}s.");
+    }
+
+    public bool IsWithinResumeGraceWindow(DateTime? utcNow = null)
+        => (utcNow ?? DateTime.UtcNow).Ticks < Interlocked.Read(ref _resumeGraceUntilUtcTicks);
+
+    public static bool ShouldDeferWatchdogRestartForResume(
+        bool processRunning,
+        DateTime utcNow,
+        long resumeGraceUntilUtcTicks)
+        => processRunning && utcNow.Ticks < resumeGraceUntilUtcTicks;
 
     private async Task<Result> StartInternalAsync(CancellationToken ct, bool isAutoRestart)
     {
@@ -321,12 +356,13 @@ public sealed class RcloneDaemonService(
             {
                 try
                 {
-                    using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    waitCts.CancelAfter(TimeSpan.FromSeconds(5));
                     await proc.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
                 }
                 catch
                 {
-                    // Timeout waiting for graceful exit; force kill below.
+                    // Timeout or cancellation waiting for graceful exit; force kill below.
                 }
             }
 
@@ -744,6 +780,18 @@ public sealed class RcloneDaemonService(
                     if (_intentionalStop || token.IsCancellationRequested)
                     {
                         break;
+                    }
+
+                    if (ShouldDeferWatchdogRestartForResume(
+                        processRunning,
+                        DateTime.UtcNow,
+                        Interlocked.Read(ref _resumeGraceUntilUtcTicks)))
+                    {
+                        consecutivePingFailures = 0;
+                        logBuffer.Add(
+                            SievraConstants.LogLevels.Info,
+                            "rclone rcd health check ping missed during system resume grace window; skipping restart.");
+                        continue;
                     }
 
                     if (processRunning)

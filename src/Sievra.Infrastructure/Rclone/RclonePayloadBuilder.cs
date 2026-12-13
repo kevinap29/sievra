@@ -262,6 +262,92 @@ public static class RclonePayloadBuilder
     }
 
     /// <summary>
+    /// Builds safe CLI arguments for short-lived <c>rclone --dry-run --use-json-log</c> preview invocations.
+    /// NEVER includes credentials or secrets (RCLONE_CONFIG_PASS is passed strictly via ProcessStartInfo.Environment).
+    /// </summary>
+    public static IReadOnlyList<string> BuildDryRunCliArguments(
+        SyncPayloadOptions options,
+        string rcloneConfigPath)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(rcloneConfigPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.LocalPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.FilterFilePath);
+
+        var remoteFull = BuildRemoteFullPath(
+            options.RcloneRemoteName,
+            options.ProviderType,
+            options.HostDisplay,
+            options.RemoteSubPath);
+
+        var direction = options.Direction.ToLowerInvariant();
+
+        if (direction == SievraConstants.SyncDirections.Bisync)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(options.BisyncWorkDir);
+
+            var args = new List<string>
+            {
+                "bisync",
+                options.LocalPath,
+                remoteFull,
+                "--dry-run",
+                "--use-json-log",
+                "--log-level", "NOTICE",
+                "--stats", "0",
+                "--config", rcloneConfigPath,
+                "--filters-file", options.FilterFilePath,
+                "--workdir", options.BisyncWorkDir,
+                "--ignore-case",
+                "--resilient",
+                "--recover",
+                "--max-lock", "15m",
+                "--conflict-resolve", options.ConflictPolicy
+            };
+
+            if (options.CheckAccess)
+            {
+                args.Add("--check-access");
+            }
+
+            if (options.IsResync)
+            {
+                args.Add("--resync");
+                if (!string.IsNullOrWhiteSpace(options.InitialResyncMode))
+                {
+                    args.Add("--resync-mode");
+                    args.Add(options.InitialResyncMode);
+                }
+            }
+
+            return args;
+        }
+
+        var (subcommand, srcFs, dstFs) = direction switch
+        {
+            SievraConstants.SyncDirections.UploadCopy => ("copy", options.LocalPath, remoteFull),
+            SievraConstants.SyncDirections.UploadMirror => ("sync", options.LocalPath, remoteFull),
+            SievraConstants.SyncDirections.DownloadCopy => ("copy", remoteFull, options.LocalPath),
+            SievraConstants.SyncDirections.DownloadMirror => ("sync", remoteFull, options.LocalPath),
+            _ => throw new ArgumentOutOfRangeException(nameof(options), $"Unsupported sync direction '{options.Direction}'.")
+        };
+
+        return
+        [
+            subcommand,
+            srcFs,
+            dstFs,
+            "--dry-run",
+            "--use-json-log",
+            "--log-level", "NOTICE",
+            "--stats", "0",
+            "--config", rcloneConfigPath,
+            "--filter-from", options.FilterFilePath,
+            "--ignore-case"
+        ];
+    }
+
+    /// <summary>
     /// Builds safe CLI arguments for rclone rcd.
     /// NEVER includes --rc-no-auth or credentials/secrets (those go strictly via ProcessStartInfo.Environment).
     /// </summary>

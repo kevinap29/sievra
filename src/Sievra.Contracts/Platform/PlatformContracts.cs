@@ -1,3 +1,4 @@
+using Sievra.Contracts.Settings;
 using Sievra.Shared.Kernel.Primitives;
 
 namespace Sievra.Contracts.Platform;
@@ -11,6 +12,28 @@ public interface IDaemonStateNotifier
 {
     event Action? StateChanged;
     void NotifyStateChanged();
+}
+
+public interface IStartupRegistrationService
+{
+    bool IsSupported { get; }
+    bool IsEnabled();
+    Result SetEnabled(bool enabled);
+}
+
+public interface IShellExplorerService
+{
+    Result OpenFolder(string folderPath);
+}
+
+public interface ITrayNotificationService
+{
+    void NotifyAlert(string title, string message, bool isError = false);
+}
+
+public interface IAppPreferencesRuntimeSync
+{
+    void ApplyPreferences(AppPreferencesDto preferences);
 }
 
 public sealed record AppUpdateStatusDto(

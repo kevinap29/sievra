@@ -18,5 +18,6 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Persistence\Scripts\001_initial_schema.sql" />
+    <EmbeddedResource Include="Persistence\Scripts\002_app_settings.sql" />
   </ItemGroup>
 </Project>

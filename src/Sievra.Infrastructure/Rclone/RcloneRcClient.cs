@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Sievra.Contracts;
 using Sievra.Contracts.Remotes;
+using Sievra.Infrastructure.Sync;
 using Sievra.Shared.Kernel.Primitives;
 
 namespace Sievra.Infrastructure.Rclone;
@@ -272,9 +273,12 @@ public sealed class RcloneRcClient(
         var root = doc.RootElement;
         var finished = TryGetBoolean(root, "finished");
         var success = TryGetBoolean(root, "success");
-        var error = root.TryGetProperty("error", out var errProp) && errProp.ValueKind == JsonValueKind.String
+        var rawError = root.TryGetProperty("error", out var errProp) && errProp.ValueKind == JsonValueKind.String
             ? errProp.GetString()
             : null;
+        var error = string.IsNullOrWhiteSpace(rawError)
+            ? null
+            : DaemonLogBuffer.StripAnsiEscapeCodes(rawError).Trim();
         var duration = root.TryGetProperty("duration", out var durProp) && durProp.ValueKind == JsonValueKind.Number && durProp.TryGetDouble(out var d) ? d : 0d;
 
         return Result<RcloneJobStatus>.Success(new RcloneJobStatus(
@@ -395,9 +399,11 @@ public sealed class RcloneRcClient(
         try
         {
             using var doc = JsonDocument.Parse(responseText);
-            if (doc.RootElement.TryGetProperty("error", out var errProp))
+            if (doc.RootElement.TryGetProperty("error", out var errProp)
+                && errProp.ValueKind == JsonValueKind.String)
             {
-                return errProp.GetString();
+                var cleaned = DaemonLogBuffer.StripAnsiEscapeCodes(errProp.GetString()).Trim();
+                return string.IsNullOrWhiteSpace(cleaned) ? null : cleaned;
             }
         }
         catch
@@ -405,6 +411,12 @@ public sealed class RcloneRcClient(
             // Non-JSON response body.
         }
 
-        return responseText.Length > 240 ? responseText[..240] : responseText;
+        var stripped = DaemonLogBuffer.StripAnsiEscapeCodes(responseText).Trim();
+        if (string.IsNullOrWhiteSpace(stripped))
+        {
+            return null;
+        }
+
+        return stripped.Length > 240 ? stripped[..240] : stripped;
     }
 }

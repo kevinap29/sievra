@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Sievra.App.Platforms.Windows;
 using Sievra.App.Services;
@@ -47,12 +48,19 @@ public static class MauiProgram
         // 4. Infrastructure Services (SQL Bootstrap, DPAPI, rclone sidecar, Filter Compiler, Watcher, Queue, Scheduler)
         builder.Services.AddSievraInfrastructure();
 
-        // 5. Platform Native Services & UI Services
+        // 5. Platform Native Services (override Infrastructure no-op defaults) & UI Services
         builder.Services.AddSingleton<IFolderPickerService, WindowsFolderPickerService>();
+        builder.Services.Replace(ServiceDescriptor.Singleton<IStartupRegistrationService, WindowsStartupRegistrationService>());
+        builder.Services.Replace(ServiceDescriptor.Singleton<IShellExplorerService, WindowsShellExplorerService>());
+        builder.Services.AddSingleton<WindowsTrayService>();
+        builder.Services.Replace(ServiceDescriptor.Singleton<ITrayNotificationService>(
+            sp => sp.GetRequiredService<WindowsTrayService>()));
+        builder.Services.Replace(ServiceDescriptor.Singleton<IAppPreferencesRuntimeSync>(
+            sp => sp.GetRequiredService<WindowsTrayService>()));
         builder.Services.AddSingleton<IAppUpdateService, VelopackUpdateService>();
         builder.Services.AddSingleton<IExternalLinkService, WindowsExternalLinkService>();
         builder.Services.AddScoped<ToastService>();
-        builder.Services.AddScoped<WorkspaceUiState>();
+        builder.Services.AddSingleton<WorkspaceUiState>();
 
         return builder.Build();
     }

@@ -1,5 +1,6 @@
 using System.Reflection;
 using Microsoft.Extensions.Logging;
+using Sievra.App.Platforms.Windows;
 using Sievra.Contracts;
 using Sievra.Contracts.Platform;
 using Sievra.Infrastructure.Sync;
@@ -17,6 +18,7 @@ public sealed class VelopackUpdateService : IAppUpdateService
     private readonly ISievraRuntimeBootstrapper _runtimeBootstrapper;
     private readonly IDaemonLogBuffer _logBuffer;
     private readonly ILogger<VelopackUpdateService> _logger;
+    private readonly WindowsTrayService? _trayService;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private readonly UpdateFeedClassification _feedClassification;
@@ -28,11 +30,13 @@ public sealed class VelopackUpdateService : IAppUpdateService
     public VelopackUpdateService(
         ISievraRuntimeBootstrapper runtimeBootstrapper,
         IDaemonLogBuffer logBuffer,
-        ILogger<VelopackUpdateService> logger)
+        ILogger<VelopackUpdateService> logger,
+        WindowsTrayService? trayService = null)
     {
         _runtimeBootstrapper = runtimeBootstrapper;
         _logBuffer = logBuffer;
         _logger = logger;
+        _trayService = trayService;
 
         var rawFeed = ResolveConfiguredFeedUrl();
         _feedClassification = UpdateFeedClassifier.Classify(rawFeed);
@@ -303,7 +307,8 @@ public sealed class VelopackUpdateService : IAppUpdateService
                 SievraConstants.LogLevels.Info,
                 $"Shutting down rclone sidecar before applying Velopack update v{assetToApply.Version}...");
 
-            // CRITICAL: Always shut down rclone rcd, FileSystemWatcher, and queue worker BEFORE Velopack swaps files.
+            // CRITICAL: Always shut down rclone rcd, FileSystemWatcher, queue worker, and remove tray icon BEFORE Velopack swaps files.
+            _trayService?.Dispose();
             await _runtimeBootstrapper.ShutdownAsync(ct).ConfigureAwait(false);
 
             _updateManager.ApplyUpdatesAndRestart(assetToApply);

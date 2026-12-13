@@ -110,6 +110,36 @@ public static class SievraConstants
         public const string Error = "Error";
     }
 
+    public static class AppSettingKeys
+    {
+        public const string MinimizeToTray = "minimize_to_tray";
+        public const string StartWithWindows = "start_with_windows";
+        public const string StartMaximized = "start_maximized";
+    }
+
+    public static class DryRunActions
+    {
+        public const string Copy = "Copy";
+        public const string Update = "Update";
+        public const string Delete = "Delete";
+        public const string Move = "Move";
+        public const string Directory = "Directory";
+        public const string Other = "Other";
+    }
+
+    public static class ConflictResolutionActions
+    {
+        public const string KeepVariant = "KeepVariant";
+        public const string KeepOriginal = "KeepOriginal";
+        public const string DeleteVariant = "DeleteVariant";
+
+        public static readonly IReadOnlySet<string> All =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                KeepVariant, KeepOriginal, DeleteVariant
+            };
+    }
+
     public static readonly IReadOnlyList<string> SupportedIgnoreFiles =
     [
         ".gitignore",

@@ -20,7 +20,8 @@ public sealed class DatabaseInitializer(
 {
     private static readonly (int Version, string ScriptFileName)[] SchemaScripts =
     [
-        (1, "001_initial_schema.sql")
+        (1, "001_initial_schema.sql"),
+        (2, "002_app_settings.sql")
     ];
 
     private readonly SemaphoreSlim _initLock = new(1, 1);

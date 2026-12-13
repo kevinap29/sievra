@@ -2,7 +2,9 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Sievra.Contracts.Platform;
 using Sievra.Contracts.Remotes;
+using Sievra.Contracts.Settings;
 using Sievra.Contracts.SyncExecution;
 using Sievra.Infrastructure.Persistence;
 using Sievra.Infrastructure.Rclone;
@@ -83,6 +85,8 @@ internal sealed class FakeRcloneDaemonService(bool isRunning = true) : IRcloneDa
     public string? StartupError => null;
     public string? BasicAuthHeaderValue => "dGVzdDp0ZXN0";
 
+    public List<TimeSpan> ResumeNotifications { get; } = [];
+
     public Task<Result> StartAsync(CancellationToken ct = default)
     {
         IsRunning = true;
@@ -94,6 +98,9 @@ internal sealed class FakeRcloneDaemonService(bool isRunning = true) : IRcloneDa
         IsRunning = false;
         return Task.FromResult(Result.Success());
     }
+
+    public void NotifySystemResume(TimeSpan gracePeriod)
+        => ResumeNotifications.Add(gracePeriod);
 
     public void Dispose() { }
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
@@ -240,4 +247,80 @@ internal sealed class FakeFileWatcherCoordinator : IFileWatcherCoordinator
     public void UpdatePairSyncState(Guid syncPairId, bool requiresResync, string? savedFilterHash) { }
     public void Dispose() { }
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+internal sealed class FakeStartupRegistrationService(bool isSupported = true, bool initiallyEnabled = false)
+    : IStartupRegistrationService
+{
+    public bool IsSupported { get; set; } = isSupported;
+    public bool EnabledState { get; set; } = initiallyEnabled;
+    public Result? NextSetResult { get; set; }
+    public List<bool> SetEnabledCalls { get; } = [];
+
+    public bool IsEnabled() => EnabledState;
+
+    public Result SetEnabled(bool enabled)
+    {
+        SetEnabledCalls.Add(enabled);
+        if (NextSetResult is { IsFailure: true } failure)
+        {
+            return failure;
+        }
+
+        EnabledState = enabled;
+        return Result.Success();
+    }
+}
+
+internal sealed class FakeAppPreferencesRuntimeSync : IAppPreferencesRuntimeSync
+{
+    public List<AppPreferencesDto> Applied { get; } = [];
+    public AppPreferencesDto? LastApplied => Applied.Count > 0 ? Applied[^1] : null;
+
+    public void ApplyPreferences(AppPreferencesDto preferences) => Applied.Add(preferences);
+}
+
+internal sealed class FakeTrayNotificationService : ITrayNotificationService
+{
+    public List<(string Title, string Message, bool IsError)> Alerts { get; } = [];
+
+    public void NotifyAlert(string title, string message, bool isError = false)
+        => Alerts.Add((title, message, isError));
+}
+
+internal sealed class FakeRcloneDryRunService : IRcloneDryRunService
+{
+    public List<(string PairName, SyncPayloadOptions Options)> Calls { get; } = [];
+    public Func<string, SyncPayloadOptions, CancellationToken, Task<Result<DryRunPreviewDto>>>? Handler { get; set; }
+
+    public Task<Result<DryRunPreviewDto>> RunDryRunAsync(
+        string pairName,
+        SyncPayloadOptions options,
+        CancellationToken ct = default)
+    {
+        Calls.Add((pairName, options));
+        if (Handler is not null)
+        {
+            return Handler(pairName, options, ct);
+        }
+
+        return Task.FromResult(Result<DryRunPreviewDto>.Success(new DryRunPreviewDto(
+            SyncPairId: options.SyncPairId,
+            PairName: pairName,
+            Direction: options.Direction,
+            IsResync: options.IsResync,
+            TotalCopies: 2,
+            TotalUpdates: 1,
+            TotalDeletes: 0,
+            TotalOther: 0,
+            TotalBytes: 4096,
+            ItemsTruncated: false,
+            Items:
+            [
+                new DryRunChangeItemDto("src/app.cs", Sievra.Contracts.SievraConstants.DryRunActions.Copy, 2048, "Skipped copy"),
+                new DryRunChangeItemDto("README.md", Sievra.Contracts.SievraConstants.DryRunActions.Update, 2048, "Skipped update")
+            ],
+            Warnings: [],
+            DurationSeconds: 0.42)));
+    }
 }

@@ -21,16 +21,16 @@ This document specifies the architecture of **Sievra**—a local-first Windows d
 * **Packaging & Auto-Update:** **Velopack** (`DISABLE_XAML_GENERATED_MAIN` + `Platforms/Windows/Program.cs` running `VelopackApp.Build().Run()`, `IAppUpdateService`, GitHub Releases delta updates).
 * **Solution Orchestrator:** Modern **`.slnx`** (.NET XML Solution).
 
-### Phased Implementation Roadmap (Phase 1 vs. Phase 2)
+### Phased Implementation Roadmap (Shipped v1.0.x vs. Phase 2)
 
-| Area | Phase 1 — MVP (Core Reliable Daily-Driver) | Phase 2 — Pro / Advanced |
+| Area | Shipped — v1.0.0–v1.0.4 (Daily-Driver Desktop) | Phase 2 — Pro / Advanced (Planned) |
 | :--- | :--- | :--- |
-| **Destinations (Providers)** | 1. **Google Drive (OAuth2)** (+ optional custom Client ID/Secret)<br>2. **NAS SMB** (Host, Share, Port, User, Pass, Domain)<br>3. **Local / External USB Drive** (+ `--check-access` / drive-presence guard) | 1. **S3 / Cloudflare R2 / MinIO** (Provider, Endpoint, Region, Bucket, Keys)<br>2. **NAS SFTP** (Password & SSH Key) & **WebDAV**<br>3. **OneDrive & Dropbox** (OAuth2) |
-| **Sync Modes** | `bisync` (2-Way), `upload-copy` (1-Way Additive), `upload-mirror` (1-Way Mirror with confirmation warning), `download-copy`, `download-mirror` — all via `_async: true` + job/stats polling & cancel | Dry-Run preview modal before initial `--resync`, Bandwidth Limit (`--bwlimit`), advanced day/time scheduling |
-| **Smart Ignore Engine** | Auto-detect root ignore files per pair (`.gitignore`, `.dockerignore`, `.eslintignore`, `.prettierignore`, `.npmignore`, `.gdignore`), Dev Presets, Custom Rules, `.gitignore → rclone` compiler honoring *first-match-wins* ordering, Live Path Filter Tester, SHA-256 hash change detection & `--resync` flag | Recursive **nested `.gitignore`** support in subdirectories with automatic path scoping (`- /sub/path/...`) |
+| **Destinations (Providers)** | 1. **Google Drive (OAuth2)** (+ optional custom Client ID/Secret)<br>2. **NAS SMB** (Host, Share, Port, User, Pass, Domain)<br>3. **Local / External USB Drive** (+ direct OS probe, `--check-access` / drive-presence guard, self & cross-pair anti-overlap) | 1. **S3 / Cloudflare R2 / MinIO** (Provider, Endpoint, Region, Bucket, Keys)<br>2. **NAS SFTP** (Password & SSH Key) & **WebDAV**<br>3. **OneDrive & Dropbox** (OAuth2)<br>4. In-place OAuth Re-authorize & SMB Credential Update |
+| **Sync Modes & Safety** | `bisync` (2-Way with `--max-lock 15m`), `upload-copy`, `upload-mirror`, `download-copy`, `download-mirror` via `_async: true`, bounded parallel queue (`MaxConcurrentJobs = 2`), `/core/stats-delete` cleanup, and **Dry-Run Preview (`--dry-run`)** modal before `--resync`, `Mirror`, or on-demand sync | Live Bandwidth Limit (`--bwlimit`), advanced day/time scheduling |
+| **Smart Ignore Engine** | Auto-detect **root & recursive nested** ignore files (`.gitignore`, `.dockerignore`, `.eslintignore`, `.prettierignore`, `.npmignore`, `.gdignore`, max depth 8, scoped under `/{relDir}/...`), Dev Presets, Custom Rules, `.gitignore → rclone` compiler honoring *first-match-wins* ordering + compiled regex & 5s snapshot cache, Live Path Filter Tester, SHA-256 hash change detection & `--resync` guard | Custom user-defined scan exclusion directories |
 | **Zero-Knowledge Encryption** | DB columns & contracts ready (`IsEncrypted`, `BaseRcloneRemoteName`), UI toggle disabled until Recovery Key flow ships | Full **`rclone crypt`** with user passphrase input/generation + **mandatory Recovery Key Export & Confirmation** before activation |
-| **Automation & Explorer** | Lazy-load `Disk Explorer` (`--` for folder size, statuses `Synced`/`Ignored`/`Modified`/`Conflict`/`Access Denied`/`Local Only`), `FileSystemWatcher` + 5s debounce + `Channel<SyncRequest>`, **Periodic Sync Scheduler** (default 15 min to pull remote changes) | On-demand async folder size calculator, **Conflict Resolution UI** (Keep Local / Keep Remote / Open Explorer / Compare), full **System Tray** (minimize-to-tray, quick menu, Start with Windows) |
-| **UX & Hygiene** | Full Destination & Sync Pair CRUD, local path anti-overlap validation, native WinUI 3 `FolderPicker`, First-Run Onboarding/Empty States, destructive action Confirmation Dialogs, `About & Third-Party Licenses` (MIT `rclone`, ISC Lucide, MIT Velopack) | Advanced `Settings` page (Custom `rclone.exe` path, log retention, non-credential config export/import) |
+| **Automation, Conflicts & Desktop** | Lazy-load `Disk Explorer`, `FileSystemWatcher` (loop-guarded, nested ignore watch) + 5s debounce + `Channel<SyncRequest>`, **Periodic Sync Scheduler**, **Conflict Resolution UI (`/conflicts`)** (Keep Original / Use Variant / Delete Variant / Open Explorer), **System Tray** (minimize-to-tray, `Open`/`Pause All`/`Preferences`/`Quit`, tray alerts), **Start with Windows (`--autostart`)**, **Auto-Maximized** launch, Single-Instance Guard, Sleep/Resume watchdog grace, and scrubbed rolling file logs (`%LocalAppData%\Sievra\logs\`) | On-demand async folder size calculator, silent background auto-update check |
+| **UX & Hygiene** | Full Destination & Sync Pair CRUD, `AppSettings` (`PRAGMA user_version = 2`) + compact **App Preferences** modal, native WinUI 3 `FolderPicker` & Explorer launcher, First-Run Onboarding/Empty States, destructive Confirmation Dialogs, `About & Third-Party Licenses` (MIT `rclone`, ISC Lucide, MIT Velopack) | Dedicated full `/settings` page (Custom `rclone.exe` path, log retention policy, non-credential config export/import) |
 
 ---
 
@@ -168,6 +168,7 @@ public sealed class AppPaths
     public string MasterKeyPath => Path.Combine(DataRoot, "master.key");
     public string FiltersDir => Path.Combine(DataRoot, "filters");
     public string BisyncWorkDir => Path.Combine(DataRoot, "bisync-workdir");
+    public string LogsDir => Path.Combine(DataRoot, "logs");
     public string BundledRclonePath => Path.Combine(AppContext.BaseDirectory, "tools", "rclone", "rclone.exe");
 
     public void EnsureDirectoriesExist()
@@ -175,6 +176,7 @@ public sealed class AppPaths
         Directory.CreateDirectory(DataRoot);
         Directory.CreateDirectory(FiltersDir);
         Directory.CreateDirectory(BisyncWorkDir);
+        Directory.CreateDirectory(LogsDir);
     }
 }
 ```
@@ -273,10 +275,12 @@ public sealed class Mediator(IServiceProvider serviceProvider) : IMediator
 Contains all public contracts shared between the UI and backend:
 * `DiskExplorer/`: `DriveInfoDto`, `FileSystemEntryDto`, `DirectoryContentsDto`, `GetDrivesQuery`, `GetDirectoryContentsQuery`.
 * `Remotes/`: `RemoteDto`, `RemoteFolderDto`, `OAuthTokenResultDto`, `AuthorizeGoogleDriveCommand`, `AddOAuthRemoteCommand`, `AddSmbRemoteCommand`, `AddLocalRemoteCommand`, `UpdateRemoteCommand`, `TestRemoteConnectionCommand`, `BrowseRemoteFoldersQuery`, `CreateRemoteFolderCommand`, `DeleteRemoteCommand` *(+ `AddS3RemoteCommand`, `AddSftpRemoteCommand`, `AddWebDavRemoteCommand` in Phase 2)*.
-* `SyncPairs/`: `SyncPairDto`, `CreateSyncPairCommand`, `UpdateSyncPairCommand`, `TogglePauseSyncPairCommand`, `DeleteSyncPairCommand`, `GetSyncPairsQuery`.
+* `SyncPairs/`: `SyncPairDto`, `CreateSyncPairCommand`, `UpdateSyncPairCommand`, `TogglePauseSyncPairCommand`, `TogglePauseAllSyncPairsCommand`, `DeleteSyncPairCommand`, `GetSyncPairsQuery`.
 * `IgnoreRules/`: `ConvertedRuleDto`, `DetectedIgnoreFileDto`, `CompiledFilterSnapshotDto`, `FolderIgnoreScanDto`, `PathTestResultDto`, `ScanFolderIgnoreFilesQuery`, `GetPairFilterSnapshotQuery`, `UpdateIgnoreRulesCommand`, `QuickToggleIgnoreItemCommand`, `TestFilterPathQuery`.
-* `SyncExecution/`: `ActiveTransferDto`, `DaemonStatusDto`, `DaemonLogEntryDto`, `SyncLogSummaryDto`, `TriggerSyncCommand`, `TriggerSyncAllCommand`, `StopSyncJobCommand`, `ToggleDaemonCommand`, `GetDaemonStatusQuery`, `GetDaemonLogsQuery`, `ClearDaemonLogsCommand`, `GetSyncHistoryQuery`.
-* `Platform/`: `IFolderPickerService`, `IDaemonStateNotifier`, `IAppUpdateService`, `AppUpdateStatusDto`, `UpdateFeedClassifier`, `IExternalLinkService`, `ExternalLinkValidator`.
+* `SyncExecution/`: `ActiveTransferDto`, `DaemonStatusDto`, `DaemonLogEntryDto`, `SyncLogSummaryDto`, `DryRunChangeItemDto`, `DryRunPreviewDto`, `RunDryRunPreviewCommand`, `TriggerSyncCommand`, `TriggerSyncAllCommand`, `StopSyncJobCommand`, `ToggleDaemonCommand`, `GetDaemonStatusQuery`, `GetDaemonLogsQuery`, `ClearDaemonLogsCommand`, `GetSyncHistoryQuery`.
+* `Conflicts/`: `ConflictFileVariantDto`, `ConflictGroupDto`, `ConflictOverviewDto`, `GetSyncConflictsQuery`, `ResolveConflictCommand`.
+* `Settings/`: `AppPreferencesDto`, `GetAppPreferencesQuery`, `UpdateAppPreferencesCommand`.
+* `Platform/`: `IFolderPickerService`, `IDaemonStateNotifier`, `IAppUpdateService`, `AppUpdateStatusDto`, `UpdateFeedClassifier`, `IExternalLinkService`, `ExternalLinkValidator`, `IStartupRegistrationService`, `IShellExplorerService`, `ITrayNotificationService`, `IAppPreferencesRuntimeSync`.
 
 ---
 
@@ -295,7 +299,7 @@ Responsible for:
 4. **Filter Compiler Engine (`.gitignore` → `rclone filters-file`):**
    - Accurate conversion reordering negations (`!`) to match `rclone`'s *first-match-wins* semantics, plus SHA-256 hashing.
 5. **Disk Explorer Service, `FileSystemWatcher` + Debounce, `Channel<SyncRequest>` Worker & Periodic Sync Scheduler.**
-6. **In-Memory Daemon Log Ring Buffer** (1,000-entry bounded buffer for the live `Daemon & Logs` console, separate from SQLite `SyncLogs` run history).
+6. **Daemon Log Ring Buffer + Scrubbed Rolling File Logs** (1,000-entry bounded in-memory buffer for the live `Daemon & Logs` console mirrored to `%LocalAppData%\Sievra\logs\` capped at 5 files × 2 MB, separate from SQLite `SyncLogs` run history) & **Isolated Dry-Run Runner** (`RcloneDryRunService` invoking Job-Object-bound `rclone.exe --dry-run --use-json-log`).
 
 #### 1) EF Core 10 Entity Schema (`Persistence/Entities.cs`)
 
@@ -369,10 +373,17 @@ public sealed class SyncLog
     public bool IsResync { get; set; }
     public DateTime StartedUtc { get; set; }
     public DateTime? FinishedUtc { get; set; }
-    public required string Status { get; set; }                // Success, Failed, Conflict, Cancelled
+    public required string Status { get; set; }                // Running, Success, Failed, Conflict, Cancelled
     public int FilesTransferred { get; set; }
     public long BytesTransferred { get; set; }
     public string? Message { get; set; }
+}
+
+public sealed class AppSetting
+{
+    public required string Key { get; set; }                   // minimize_to_tray, start_with_windows, start_maximized
+    public required string Value { get; set; }
+    public DateTime UpdatedUtc { get; set; } = DateTime.UtcNow;
 }
 ```
 
@@ -385,7 +396,7 @@ public sealed class SyncLog
   PRAGMA busy_timeout = 5000;
   PRAGMA synchronous = NORMAL;
   ```
-* **DB-First Versioned SQL Bootstrap (`Persistence/Scripts/001_initial_schema.sql`):**
+* **DB-First Versioned SQL Bootstrap (`Persistence/Scripts/001_initial_schema.sql`, `002_app_settings.sql` → `PRAGMA user_version = 2`):**
   - During non-blocking async startup, `DatabaseInitializer` enables `PRAGMA journal_mode = WAL;` and `PRAGMA foreign_keys = ON;`, inspects `PRAGMA user_version;`, and executes pending idempotent SQL scripts (`CREATE TABLE IF NOT EXISTS ...`, `CREATE UNIQUE INDEX IF NOT EXISTS ...`) inside a **`BEGIN IMMEDIATE ... COMMIT`** transaction before bumping `PRAGMA user_version = N;`.
   - All application queries and writes continue to use **EF Core 10 + LINQ** (`.AsNoTracking()` for reads, `IDbContextFactory<AppDbContext>` for concurrency isolation) without needing `Microsoft.EntityFrameworkCore.Design` or Code-First Migrations.
   - `SyncLogs` automatically prunes older records (retaining the latest 200 runs per `SyncPairId`) to keep `sievra.db` compact.
@@ -470,23 +481,32 @@ Sievra.Features/
 │   ├── BrowseRemoteFoldersHandler.cs      # /operations/list (dirsOnly) & /operations/mkdir
 │   └── DeleteRemoteHandler.cs             # Active SyncPairs guard + /config/delete
 ├── SyncPairs/
-│   ├── PathOverlapValidator.cs            # Blocks exact, parent, and child path overlap
+│   ├── PathOverlapValidator.cs            # Blocks exact, parent, child, traversal, and drive-escape overlap
 │   ├── GetSyncPairsHandler.cs
-│   ├── CreateSyncPairHandler.cs           # Overlap guard + auto-scan root ignore files
+│   ├── CreateSyncPairHandler.cs           # Self & cross-pair overlap guard + auto-scan ignore files
 │   ├── UpdateSyncPairHandler.cs           # Update ConflictPolicy, SyncIntervalMinutes, Direction
-│   ├── TogglePauseSyncPairHandler.cs      # Pause/Resume watcher & scheduler
-│   └── DeleteSyncPairHandler.cs           # Stop active job, detach watcher, delete filter file & DB row
+│   ├── TogglePauseSyncPairHandler.cs      # Pause/Resume single pair watcher & stop active job
+│   ├── TogglePauseAllSyncPairsHandler.cs  # Global Pause All / Resume All (shared with System Tray)
+│   └── DeleteSyncPairHandler.cs           # Detach watcher, delete DB row, stop job, remove filter file
 ├── IgnoreRules/
-│   ├── ScanFolderIgnoreFilesHandler.cs    # Read root ignore files & preview rclone conversion
+│   ├── ScanFolderIgnoreFilesHandler.cs    # Read root & nested ignore files & preview rclone conversion
 │   ├── GetPairFilterSnapshotHandler.cs    # Current compiled filter snapshot & SHA-256 diff
 │   ├── UpdateIgnoreRulesHandler.cs        # Save presets/manual/enabled types + compile + hash check
 │   ├── QuickToggleIgnoreItemHandler.cs    # Quick ignore/unignore from Disk Explorer
 │   └── TestFilterPathHandler.cs           # Evaluate live test path with the exact compiler engine
-└── SyncExecution/
-    ├── TriggerSyncHandler.cs              # Enqueue single pair or Sync All (skipping pairs awaiting --resync)
-    ├── StopSyncJobHandler.cs              # POST /job/stop
-    ├── ToggleDaemonHandler.cs             # Start/Stop sidecar rclone rcd
-    └── GetDaemonTelemetryHandler.cs       # Daemon status, queue depth, active transfer, logs & SQLite run history
+├── SyncExecution/
+│   ├── TriggerSyncHandler.cs              # Enqueue single pair or Sync All (skipping running/--resync pairs)
+│   ├── RunDryRunPreviewHandler.cs         # Isolated rclone --dry-run --use-json-log preview
+│   ├── StopSyncJobHandler.cs              # POST /job/stop
+│   ├── ToggleDaemonHandler.cs             # Start/Stop watchers, worker & sidecar rclone rcd
+│   └── GetDaemonTelemetryHandler.cs       # Daemon status, queue depth, active transfers, logs & history
+├── Conflicts/
+│   ├── ConflictFileNameParser.cs          # Parses .conflictN filenames back to base relative paths
+│   ├── GetSyncConflictsHandler.cs         # Scans bisync pairs respecting ignore rules, grouped by base file
+│   └── ResolveConflictHandler.cs          # Atomic KeepVariant / KeepOriginal / DeleteVariant + symlink guard
+└── Settings/
+    ├── GetAppPreferencesHandler.cs        # Loads AppSettings (user_version=2) + startup registry state
+    └── UpdateAppPreferencesHandler.cs     # Persists preferences + syncs HKCU Run & live tray runtime
 ```
 
 > **`DiskExplorer` Status Strategy (Anti-UI-Freeze):**
@@ -515,7 +535,7 @@ Contains all Blazor pages and components (`Pages/`, `Components/`, `Layout/`, `w
 
 ### F. `Sievra.App` (.NET 10 MAUI Blazor Hybrid — Windows Unpackaged)
 
-Serves purely as the **Composition Root**, Windows native host, Velopack bootstrap (`Platforms/Windows/Program.cs`), `AppWindow.SetIcon`, lifecycle manager for `rclone rcd` + Job Object, and WinUI 3 `FolderPicker` / `Launcher` implementations.
+Serves purely as the **Composition Root**, Windows native host, Velopack bootstrap (`Platforms/Windows/Program.cs`), single-instance guard (`Local\Sievra.Desktop.SingleInstance.v1` + window activation restore), native Win32 System Tray (`WindowsTrayService` via `Shell_NotifyIconW`, `TaskbarCreated`, `WM_POWERBROADCAST` sleep/resume grace), `Start with Windows` (`HKCU\...\Run` + `--autostart`), auto-maximized WinUI 3 `AppWindow` (`OverlappedPresenter.Maximize()`), `AppWindow.SetIcon`, lifecycle manager for `rclone rcd` + Job Object, and WinUI 3 `FolderPicker` / `explorer.exe` / `Launcher` implementations.
 
 #### `global.json` (Solution Root)
 
@@ -599,10 +619,16 @@ public static class MauiProgram
         // 4. Infrastructure Services (SQL Bootstrap, DPAPI, Rclone Sidecar, Filter Compiler, Watcher, Queue, Scheduler)
         builder.Services.AddSievraInfrastructure();
 
-        // 5. Platform Native & Packaging Services (WinUI 3 FolderPicker, Velopack Updater, External Browser Launcher)
+        // 5. Platform Native & Packaging Services (WinUI 3 FolderPicker, Explorer, Startup, System Tray, Velopack Updater)
         builder.Services.AddSingleton<IFolderPickerService, WindowsFolderPickerService>();
         builder.Services.AddSingleton<IAppUpdateService, VelopackUpdateService>();
         builder.Services.AddSingleton<IExternalLinkService, WindowsExternalLinkService>();
+        builder.Services.Replace(ServiceDescriptor.Singleton<IStartupRegistrationService, WindowsStartupRegistrationService>());
+        builder.Services.Replace(ServiceDescriptor.Singleton<IShellExplorerService, WindowsShellExplorerService>());
+        builder.Services.AddSingleton<WindowsTrayService>();
+        builder.Services.Replace(ServiceDescriptor.Singleton<ITrayNotificationService>(sp => sp.GetRequiredService<WindowsTrayService>()));
+        builder.Services.Replace(ServiceDescriptor.Singleton<IAppPreferencesRuntimeSync>(sp => sp.GetRequiredService<WindowsTrayService>()));
+        builder.Services.AddSingleton<WorkspaceUiState>();
 
         return builder.Build();
         // Note: DatabaseInitializer.InitializeAsync() & RcloneDaemonService.StartAsync()

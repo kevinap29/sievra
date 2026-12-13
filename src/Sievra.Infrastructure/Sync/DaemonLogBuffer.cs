@@ -12,7 +12,9 @@ public interface IDaemonLogBuffer
     void Clear();
 }
 
-public sealed partial class DaemonLogBuffer(ISystemClock clock) : IDaemonLogBuffer
+public sealed partial class DaemonLogBuffer(
+    ISystemClock clock,
+    IRollingFileLogWriter? fileLogWriter = null) : IDaemonLogBuffer
 {
     private readonly Lock _syncRoot = new();
     private readonly Queue<DaemonLogEntryDto> _entries = new(SievraConstants.MaxDaemonLogEntries);
@@ -24,8 +26,14 @@ public sealed partial class DaemonLogBuffer(ISystemClock clock) : IDaemonLogBuff
             return;
         }
 
+        var stripped = StripAnsiEscapeCodes(message).Trim();
+        if (string.IsNullOrWhiteSpace(stripped))
+        {
+            return;
+        }
+
         var normalizedLevel = NormalizeLevel(level);
-        var sanitized = ScrubSecrets(message.Trim());
+        var sanitized = ScrubSecrets(stripped);
         var entry = new DaemonLogEntryDto(clock.Now, normalizedLevel, sanitized);
 
         lock (_syncRoot)
@@ -37,6 +45,8 @@ public sealed partial class DaemonLogBuffer(ISystemClock clock) : IDaemonLogBuff
 
             _entries.Enqueue(entry);
         }
+
+        fileLogWriter?.Write(entry.TimestampLocal, entry.Level, entry.Message);
     }
 
     public IReadOnlyList<DaemonLogEntryDto> GetLogs(string? levelFilter = null, string? search = null)
@@ -81,6 +91,16 @@ public sealed partial class DaemonLogBuffer(ISystemClock clock) : IDaemonLogBuff
         _ => SievraConstants.LogLevels.Info
     };
 
+    public static string StripAnsiEscapeCodes(string? input)
+    {
+        if (string.IsNullOrEmpty(input))
+        {
+            return string.Empty;
+        }
+
+        return AnsiEscapeRegex().Replace(input, string.Empty);
+    }
+
     public static string ScrubSecrets(string input)
     {
         if (string.IsNullOrEmpty(input))
@@ -92,6 +112,9 @@ public sealed partial class DaemonLogBuffer(ISystemClock clock) : IDaemonLogBuff
         scrubbed = EnvOrAuthSecretRegex().Replace(scrubbed, "$1=[REDACTED]");
         return scrubbed;
     }
+
+    [GeneratedRegex(@"\x1B\[[0-9;?]*[ -/]*[@-~]", RegexOptions.CultureInvariant)]
+    private static partial Regex AnsiEscapeRegex();
 
     [GeneratedRegex("\"(access_token|refresh_token|client_secret|pass|password|token)\"\\s*:\\s*\"[^\"]*\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex JsonSecretRegex();

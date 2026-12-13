@@ -26,6 +26,7 @@ public sealed class AppPaths
     public string MasterKeyPath => Path.Combine(DataRoot, "master.key");
     public string FiltersDir => Path.Combine(DataRoot, "filters");
     public string BisyncWorkDir => Path.Combine(DataRoot, "bisync-workdir");
+    public string LogsDir => Path.Combine(DataRoot, "logs");
     public string BundledRclonePath { get; }
 
     public string GetFilterFilePath(Guid syncPairId)
@@ -36,5 +37,6 @@ public sealed class AppPaths
         Directory.CreateDirectory(DataRoot);
         Directory.CreateDirectory(FiltersDir);
         Directory.CreateDirectory(BisyncWorkDir);
+        Directory.CreateDirectory(LogsDir);
     }
 }

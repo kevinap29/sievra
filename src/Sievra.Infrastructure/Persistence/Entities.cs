@@ -76,3 +76,10 @@ public sealed class SyncLog
     public long BytesTransferred { get; set; }
     public string? Message { get; set; }
 }
+
+public sealed class AppSetting
+{
+    public required string Key { get; set; }
+    public required string Value { get; set; }
+    public DateTime UpdatedUtc { get; set; } = DateTime.UtcNow;
+}

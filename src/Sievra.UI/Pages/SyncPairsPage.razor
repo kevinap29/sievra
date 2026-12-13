@@ -1,6 +1,7 @@
 @page "/pairs"
 @inject IMediator Mediator
 @inject IDaemonStateNotifier DaemonStateNotifier
+@inject IShellExplorerService ShellExplorer
 @inject NavigationManager Navigation
 @inject ToastService Toasts
 @inject WorkspaceUiState UiState
@@ -9,17 +10,41 @@
 <div class="p-6 h-full min-h-0 overflow-y-auto flex-1 space-y-5">
     <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-            <h1 class="text-lg font-semibold tracking-tight text-slate-900 dark:text-zinc-100">Sync Pairs</h1>
+            <div class="flex items-center gap-2 flex-wrap">
+                <h1 class="text-lg font-semibold tracking-tight text-slate-900 dark:text-zinc-100">Sync Pairs</h1>
+                @if (AllEnabledPairsPaused)
+                {
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800/60">
+                        <SievraIcon Name="pause-circle" Class="w-3 h-3" />
+                        <span>All Syncs Paused</span>
+                    </span>
+                }
+            </div>
             <p class="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                Configured local ↔ remote sync pairs with automatic <span class="font-mono">.gitignore</span> detection and periodic scheduling.
+                Configured local ↔ remote sync pairs with automatic <span class="font-mono">.gitignore</span> detection, dry-run preview, and global pause control.
             </p>
         </div>
-        <button type="button"
-                @onclick="() => UiState.RequestOpenAddSyncFolder(null)"
-                class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm">
-            <SievraIcon Name="plus" Class="w-3.5 h-3.5" />
-            <span>Add Sync Folder</span>
-        </button>
+
+        <div class="flex flex-wrap items-center gap-2">
+            @if (_pairs.Any(p => p.IsEnabled))
+            {
+                <button type="button"
+                        disabled="@_togglingPauseAll"
+                        @onclick="TogglePauseAllAsync"
+                        class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border shadow-sm transition-colors disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 @(AllEnabledPairsPaused ? "border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300" : "border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200")">
+                    <SievraIcon Name="@(AllEnabledPairsPaused ? "play-circle" : "pause-circle")"
+                                Class="@($"w-3.5 h-3.5 {(AllEnabledPairsPaused ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400")}")" />
+                    <span>@(AllEnabledPairsPaused ? "Resume All" : "Pause All")</span>
+                </button>
+            }
+
+            <button type="button"
+                    @onclick="() => UiState.RequestOpenAddSyncFolder(null)"
+                    class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                <SievraIcon Name="plus" Class="w-3.5 h-3.5" />
+                <span>Add Sync Folder</span>
+            </button>
+        </div>
     </div>
 
     @if (_loading)
@@ -147,6 +172,21 @@
                             </div>
                         }
 
+                        @if (string.Equals(pair.LastStatus, SievraConstants.SyncPairStatuses.Conflict, StringComparison.OrdinalIgnoreCase))
+                        {
+                            <div class="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-2xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+                                <span class="flex items-center gap-1.5">
+                                    <SievraIcon Name="git-pull-request-closed" Class="w-3.5 h-3.5 shrink-0" />
+                                    <span>Sidecar <span class="font-mono">*.conflict*</span> files require manual review</span>
+                                </span>
+                                <button type="button"
+                                        @onclick='() => Navigation.NavigateTo("/conflicts")'
+                                        class="font-semibold underline shrink-0 hover:opacity-80">
+                                    Resolve Conflicts →
+                                </button>
+                            </div>
+                        }
+
                         @if (!string.IsNullOrWhiteSpace(pair.LastError))
                         {
                             <div class="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-2xs text-rose-700 dark:text-rose-300 break-words">
@@ -173,7 +213,7 @@
                     </div>
 
                     <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-zinc-800">
-                        <div class="flex items-center gap-1.5">
+                        <div class="flex flex-wrap items-center gap-1.5">
                             @if (isSyncing)
                             {
                                 <button type="button"
@@ -197,11 +237,20 @@
                             {
                                 <button type="button"
                                         disabled="@(pair.IsPaused || isBusy)"
-                                        @onclick="() => TriggerSyncAsync(pair, false)"
+                                        @onclick="() => HandleSyncNowClickAsync(pair)"
                                         class="h-7 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-40">
                                     Sync Now
                                 </button>
                             }
+
+                            <button type="button"
+                                    disabled="@(isSyncing || isBusy)"
+                                    @onclick="() => OpenDryRunPreview(pair, needsResync)"
+                                    title="Simulate planned copy, update, and delete operations without modifying files"
+                                    class="h-7 px-2.5 rounded-lg text-xs font-medium border border-teal-200 dark:border-teal-800/70 bg-teal-50/50 dark:bg-teal-950/30 hover:bg-teal-100/70 dark:hover:bg-teal-950/60 text-teal-700 dark:text-teal-300 inline-flex items-center gap-1 transition-colors disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                                <SievraIcon Name="flask-conical" Class="w-3 h-3" />
+                                <span>Preview (--dry-run)</span>
+                            </button>
 
                             <button type="button"
                                     disabled="@isBusy"
@@ -211,11 +260,19 @@
                             </button>
 
                             <button type="button"
+                                    @onclick="() => OpenPairInExplorer(pair)"
+                                    aria-label="@($"Open {pair.Name} folder in Windows Explorer")"
+                                    title="@($"Open in Windows Explorer ({pair.LocalPath})")"
+                                    class="h-7 w-7 rounded-lg border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center justify-center text-slate-500 dark:text-zinc-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+                                <SievraIcon Name="folder-open" Class="w-3.5 h-3.5" />
+                            </button>
+
+                            <button type="button"
                                     disabled="@isBusy"
                                     @onclick="() => OpenEditModal(pair)"
                                     aria-label="@($"Edit settings for {pair.Name}")"
                                     title="Edit sync pair settings"
-                                    class="h-7 w-7 rounded-lg border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center justify-center text-slate-500 dark:text-zinc-400">
+                                    class="h-7 w-7 rounded-lg border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center justify-center text-slate-500 dark:text-zinc-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
                                 <SievraIcon Name="settings" Class="w-3.5 h-3.5" />
                             </button>
 
@@ -224,7 +281,7 @@
                                     @onclick="() => _pendingDeletePair = pair"
                                     aria-label="@($"Delete sync pair {pair.Name}")"
                                     title="Delete sync pair"
-                                    class="h-7 w-7 rounded-lg border border-slate-200 dark:border-zinc-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:border-rose-200 dark:hover:border-rose-800 hover:text-rose-600 dark:hover:text-rose-400 flex items-center justify-center text-slate-500 dark:text-zinc-400 transition-colors">
+                                    class="h-7 w-7 rounded-lg border border-slate-200 dark:border-zinc-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:border-rose-200 dark:hover:border-rose-800 hover:text-rose-600 dark:hover:text-rose-400 flex items-center justify-center text-slate-500 dark:text-zinc-400 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
                                 <SievraIcon Name="trash-2" Class="w-3.5 h-3.5" />
                             </button>
                         </div>
@@ -359,10 +416,24 @@
                Message="@($"Run a full --resync for '{_pendingResyncPair?.Name}'? This rebuilds the rclone bisync listing baseline using resync mode '{_pendingResyncPair?.InitialResyncMode}' and applies your updated ignore rules.")"
                DetailNote="@(_pendingResyncPair is not null ? $"{_pendingResyncPair.LocalPath} ↔ {_pendingResyncPair.RemoteFullPath}" : null)"
                ConfirmText="Run --resync Now"
+               SecondaryText="Preview Dry-Run First"
+               SecondaryIcon="flask-conical"
                Variant="warning"
                IsBusy="@(_pendingResyncPair is not null && _busyPairIds.Contains(_pendingResyncPair.Id))"
                OnConfirm="ConfirmResyncAsync"
+               OnSecondary="PreviewPendingResync"
                OnCancel="() => _pendingResyncPair = null" />
+
+<!-- Dry-Run Preview Modal -->
+<DryRunPreviewModal IsOpen="@(_dryRunPair is not null)"
+                    SyncPairId="@(_dryRunPair?.Id ?? Guid.Empty)"
+                    PairName="@(_dryRunPair?.Name ?? string.Empty)"
+                    Direction="@(_dryRunPair?.Direction ?? SievraConstants.SyncDirections.Bisync)"
+                    ForceResync="@_dryRunForceResync"
+                    LocalPath="@_dryRunPair?.LocalPath"
+                    RemoteFullPath="@_dryRunPair?.RemoteFullPath"
+                    OnClose="CloseDryRunPreview"
+                    OnProceed="ProceedFromDryRunAsync" />
 
 <!-- Confirm Mirror Switch in Edit Modal -->
 <ConfirmDialog IsOpen="@_showEditMirrorConfirm"
@@ -411,6 +482,7 @@
 
     private bool _disposed;
     private bool _loading = true;
+    private bool _togglingPauseAll;
     private string? _loadError;
     private IReadOnlyList<SyncPairDto> _pairs = [];
     private int _remotesCount;
@@ -420,6 +492,18 @@
     private SyncPairDto? _pendingDeletePair;
     private bool _deletingPair;
     private SyncPairDto? _pendingResyncPair;
+
+    private SyncPairDto? _dryRunPair;
+    private bool _dryRunForceResync;
+
+    private bool AllEnabledPairsPaused
+    {
+        get
+        {
+            var enabled = _pairs.Where(p => p.IsEnabled).ToList();
+            return enabled.Count > 0 && enabled.All(p => p.IsPaused);
+        }
+    }
 
     private SyncPairDto? _editingPair;
     private string _editDirection = SievraConstants.SyncDirections.Bisync;
@@ -501,6 +585,104 @@
     private void RequestResync(SyncPairDto pair)
     {
         _pendingResyncPair = pair;
+    }
+
+    private void PreviewPendingResync()
+    {
+        if (_pendingResyncPair is null)
+        {
+            return;
+        }
+
+        var target = _pendingResyncPair;
+        _pendingResyncPair = null;
+        OpenDryRunPreview(target, forceResync: true);
+    }
+
+    private async Task HandleSyncNowClickAsync(SyncPairDto pair)
+    {
+        if (UiFormatters.IsMirrorDirection(pair.Direction))
+        {
+            OpenDryRunPreview(pair, forceResync: false);
+            return;
+        }
+
+        await TriggerSyncAsync(pair, forceResync: false);
+    }
+
+    private void OpenDryRunPreview(SyncPairDto pair, bool forceResync)
+    {
+        _dryRunPair = pair;
+        _dryRunForceResync = forceResync;
+    }
+
+    private void CloseDryRunPreview()
+    {
+        _dryRunPair = null;
+        _dryRunForceResync = false;
+    }
+
+    private async Task ProceedFromDryRunAsync()
+    {
+        if (_dryRunPair is null)
+        {
+            return;
+        }
+
+        var target = _dryRunPair;
+        var forceResync = _dryRunForceResync;
+        CloseDryRunPreview();
+        await TriggerSyncAsync(target, forceResync);
+    }
+
+    private async Task TogglePauseAllAsync()
+    {
+        if (_togglingPauseAll)
+        {
+            return;
+        }
+
+        var pauseAll = !AllEnabledPairsPaused;
+        _togglingPauseAll = true;
+        try
+        {
+            var res = await Mediator.SendAsync(new TogglePauseAllSyncPairsCommand(pauseAll));
+            if (res.IsSuccess)
+            {
+                if (pauseAll)
+                {
+                    Toasts.ShowWarning(
+                        "All Syncs Paused",
+                        $"Paused {res.Value} sync pair(s). Watchers and scheduled jobs are paused.");
+                }
+                else
+                {
+                    Toasts.ShowSuccess(
+                        "All Syncs Resumed",
+                        $"Resumed {res.Value} sync pair(s). Background watchers and periodic sync are active.");
+                }
+
+                await FetchDataAsync();
+                UiState.NotifyDataMutated();
+            }
+            else
+            {
+                Toasts.ShowError("Toggle Failed", res.Error?.Message ?? "Unable to update pause state.");
+            }
+        }
+        finally
+        {
+            _togglingPauseAll = false;
+        }
+    }
+
+    private void OpenPairInExplorer(SyncPairDto pair)
+    {
+        var res = ShellExplorer.OpenFolder(pair.LocalPath);
+        if (res.IsFailure)
+        {
+            Toasts.ShowWarning("Cannot Open Folder", res.Error?.Message ?? "Unable to launch Windows Explorer.");
+        }
     }
 
     private async Task ConfirmResyncAsync()

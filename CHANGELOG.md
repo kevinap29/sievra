@@ -4,6 +4,15 @@ All notable changes to **Sievra** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.5] - 2026-12-14
+
+### Fixed
+- **Prevented `rclone rcd` bisync concurrency panic:** Serialized `bisync` job execution inside `SyncQueueWorker` via `_bisyncExecutionLock` (`SemaphoreSlim(1, 1)`) while preserving bounded parallel execution (`MaxConcurrentJobs = 2`) for one-way `copy`/`sync` jobs and mixed bisync + one-way runs.
+- **Bumped pinned bundled `rclone` (`scripts/fetch-rclone.ps1`) to `v1.71.0`:** Adopts upstream stable `bisync` (promoted from beta to stable) including fixes for concurrent RC bisync runs and RC job stats (`speed`/`eta`).
+- **Auto-cleaned stale `*.lck` files after mid-session sidecar crash:** `RcloneDaemonService.CleanupProcessOnCrashAsync` now waits for process exit and removes orphaned `*.lck` files in `bisync-workdir` (via shared `SievraRuntimeBootstrapper.CleanupStaleBisyncLockFiles`, skipping symlinks and preserving `.lst` baselines) before watchdog restarts `rclone rcd`.
+- **Enriched generic `"bisync aborted"` errors & auto-promoted missing listings to `ResyncRequired`:** `SyncQueueWorker.EnrichBisyncFailure` now surfaces the specific `[rclone]` error line (such as missing prior `Path1`/`Path2` listings or `Safety abort: too many deletes`) and automatically marks pairs with missing baseline listings as `ResyncRequired` so the `Run --resync` action appears immediately.
+- **Explicit `"maxDelete": 50` on `/sync/bisync` RC & dry-run CLI payloads:** Prevents `rclone`'s RC endpoint from zero-initializing `maxDelete` to `0%` and aborting bisync on normal single-file deletions.
+
 ## [1.0.4] - 2026-12-13
 
 ### Added

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Sievra.Contracts;
 
 namespace Sievra.Infrastructure.Rclone;
@@ -26,6 +27,8 @@ public sealed record RcloneSyncRequestPayload(
 
 public static class RclonePayloadBuilder
 {
+    public const int DefaultBisyncMaxDeletePercent = 50;
+
     public static string BuildGroupName(Guid syncPairId, Guid? runId = null) =>
         runId.HasValue
             ? $"job/{syncPairId:D}/{runId.Value:N}"
@@ -130,6 +133,7 @@ public static class RclonePayloadBuilder
                 ["resilient"] = true,
                 ["recover"] = true,
                 ["maxLock"] = "15m",
+                ["maxDelete"] = DefaultBisyncMaxDeletePercent,
                 ["conflictResolve"] = options.ConflictPolicy,
                 ["resync"] = options.IsResync,
                 ["checkAccess"] = options.CheckAccess,
@@ -302,6 +306,7 @@ public static class RclonePayloadBuilder
                 "--resilient",
                 "--recover",
                 "--max-lock", "15m",
+                "--max-delete", DefaultBisyncMaxDeletePercent.ToString(CultureInfo.InvariantCulture),
                 "--conflict-resolve", options.ConflictPolicy
             };
 

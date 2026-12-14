@@ -15,8 +15,8 @@
     <!-- Display name & identity -->
     <ApplicationTitle>Sievra</ApplicationTitle>
     <ApplicationId>com.sievra.desktop</ApplicationId>
-    <ApplicationDisplayVersion>1.0.4</ApplicationDisplayVersion>
-    <ApplicationVersion>4</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0.5</ApplicationDisplayVersion>
+    <ApplicationVersion>5</ApplicationVersion>
     <ApplicationIcon>Platforms\Windows\appicon.ico</ApplicationIcon>
 
     <!-- Optional Velopack update feed URL baked at build/publish time -->

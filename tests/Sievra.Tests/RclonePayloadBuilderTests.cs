@@ -36,6 +36,8 @@ public sealed class RclonePayloadBuilderTests
         Assert.Equal(@"C:\AppData\bisync-workdir", initialResync.Body["workdir"]);
         Assert.Equal(true, initialResync.Body["resilient"]);
         Assert.Equal(true, initialResync.Body["recover"]);
+        Assert.Equal("15m", initialResync.Body["maxLock"]);
+        Assert.Equal(50, initialResync.Body["maxDelete"]);
         Assert.Equal(true, initialResync.Body["resync"]);
         Assert.Equal("newer", initialResync.Body["resyncMode"]);
         var bisyncFilter = Assert.IsType<Dictionary<string, object?>>(initialResync.Body["_filter"]);
@@ -60,6 +62,7 @@ public sealed class RclonePayloadBuilderTests
             CheckAccess: true));
 
         Assert.Equal(false, incremental.Body["resync"]);
+        Assert.Equal(50, incremental.Body["maxDelete"]);
         Assert.False(incremental.Body.ContainsKey("resyncMode"));
         Assert.Equal(true, incremental.Body["checkAccess"]);
         Assert.Equal(@"E:\Backups\Sievra", incremental.RemoteFullPath);

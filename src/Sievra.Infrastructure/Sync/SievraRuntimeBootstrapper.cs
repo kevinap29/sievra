@@ -152,35 +152,39 @@ public sealed class SievraRuntimeBootstrapper(
             logBuffer.Add(SievraConstants.LogLevels.Warn, summary);
         }
 
-        CleanupStaleBisyncLockFiles();
+        CleanupStaleBisyncLockFiles(appPaths?.BisyncWorkDir, logger, logBuffer);
     }
 
-    private void CleanupStaleBisyncLockFiles()
+    public static int CleanupStaleBisyncLockFiles(
+        string? bisyncWorkDir,
+        ILogger logger,
+        IDaemonLogBuffer logBuffer,
+        Func<string, FileAttributes>? getAttributes = null)
     {
-        var workDir = appPaths?.BisyncWorkDir;
-        if (string.IsNullOrWhiteSpace(workDir) || !Directory.Exists(workDir))
+        if (string.IsNullOrWhiteSpace(bisyncWorkDir) || !Directory.Exists(bisyncWorkDir))
         {
-            return;
+            return 0;
         }
 
         string[] lockFiles;
         try
         {
-            lockFiles = Directory.GetFiles(workDir, "*.lck", SearchOption.TopDirectoryOnly);
+            lockFiles = Directory.GetFiles(bisyncWorkDir, "*.lck", SearchOption.TopDirectoryOnly);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            logger.LogWarning(ex, "Could not scan bisync workdir '{WorkDir}' for stale lock files.", workDir);
-            return;
+            logger.LogWarning(ex, "Could not scan bisync workdir '{WorkDir}' for stale lock files.", bisyncWorkDir);
+            return 0;
         }
 
+        var readAttributes = getAttributes ?? File.GetAttributes;
         var removedCount = 0;
         foreach (var lockFile in lockFiles)
         {
             try
             {
-                var attrs = File.GetAttributes(lockFile);
-                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                var attrs = readAttributes(lockFile);
+                if ((attrs & FileAttributes.ReparsePoint) != 0 || (attrs & FileAttributes.Directory) != 0)
                 {
                     continue;
                 }
@@ -200,5 +204,7 @@ public sealed class SievraRuntimeBootstrapper(
             logger.LogWarning("{LockCleanupSummary}", summary);
             logBuffer.Add(SievraConstants.LogLevels.Warn, summary);
         }
+
+        return removedCount;
     }
 }

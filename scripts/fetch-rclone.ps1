@@ -5,7 +5,7 @@
     src/Sievra.App/tools/rclone/rclone.exe.
 
 .PARAMETER Version
-    Pinned rclone release tag (minimum v1.68.2). Default: v1.68.2.
+    Pinned rclone release tag (minimum v1.71.0). Default: v1.71.0.
 
 .PARAMETER Force
     Overwrite existing rclone.exe if already present.
@@ -17,7 +17,7 @@
 param(
     [Parameter()]
     [ValidatePattern('^v\d+\.\d+\.\d+$')]
-    [string]$Version = 'v1.68.2',
+    [string]$Version = 'v1.71.0',
 
     [Parameter()]
     [switch]$Force,
@@ -39,11 +39,11 @@ if ([string]::IsNullOrWhiteSpace($OutputPath)) {
 
 $outputDir = Split-Path -Parent $OutputPath
 
-# Validate minimum version (>= v1.68.2)
+# Validate minimum version (>= v1.71.0)
 $parsedVersion = [Version]($Version.TrimStart('v'))
-$minVersion = [Version]'1.68.2'
+$minVersion = [Version]'1.71.0'
 if ($parsedVersion -lt $minVersion) {
-    throw "Requested rclone version '$Version' is below minimum supported version 'v1.68.2'."
+    throw "Requested rclone version '$Version' is below minimum supported version 'v1.71.0'."
 }
 
 if ((Test-Path -LiteralPath $OutputPath) -and (-not $Force)) {

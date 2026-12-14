@@ -419,6 +419,9 @@ public sealed class V104DailyDriverAndSafetyTests : IDisposable
         Assert.Contains("--recover", bisyncResyncArgs);
         Assert.Contains("--max-lock", bisyncResyncArgs);
         Assert.Contains("15m", bisyncResyncArgs);
+        var resyncMaxDeleteIdx = bisyncResyncArgs.ToList().IndexOf("--max-delete");
+        Assert.True(resyncMaxDeleteIdx >= 0 && resyncMaxDeleteIdx + 1 < bisyncResyncArgs.Count);
+        Assert.Equal("50", bisyncResyncArgs[resyncMaxDeleteIdx + 1]);
         Assert.Contains("--conflict-resolve", bisyncResyncArgs);
         Assert.Contains("newer", bisyncResyncArgs);
         Assert.Contains("--check-access", bisyncResyncArgs);
@@ -435,6 +438,9 @@ public sealed class V104DailyDriverAndSafetyTests : IDisposable
                 SievraConstants.ResyncModes.Newer, IsResync: false, filterPath, workDir, CheckAccess: false),
             configPath);
 
+        var incrementalMaxDeleteIdx = bisyncIncrementalArgs.ToList().IndexOf("--max-delete");
+        Assert.True(incrementalMaxDeleteIdx >= 0 && incrementalMaxDeleteIdx + 1 < bisyncIncrementalArgs.Count);
+        Assert.Equal("50", bisyncIncrementalArgs[incrementalMaxDeleteIdx + 1]);
         Assert.DoesNotContain("--resync", bisyncIncrementalArgs);
         Assert.DoesNotContain("--resync-mode", bisyncIncrementalArgs);
         Assert.DoesNotContain("--check-access", bisyncIncrementalArgs);
@@ -455,6 +461,7 @@ public sealed class V104DailyDriverAndSafetyTests : IDisposable
         Assert.Contains("--filter-from", mirrorArgs);
         Assert.Contains("--ignore-case", mirrorArgs);
         Assert.DoesNotContain("--filters-file", mirrorArgs);
+        Assert.DoesNotContain("--max-delete", mirrorArgs);
 
         // One-way download-copy uses "copy" with remote -> local
         var copyArgs = RclonePayloadBuilder.BuildDryRunCliArguments(

@@ -907,6 +907,7 @@ public sealed class RcloneDaemonService(
         try
         {
             await CleanupProcessInternalAsync().ConfigureAwait(false);
+            SievraRuntimeBootstrapper.CleanupStaleBisyncLockFiles(appPaths.BisyncWorkDir, logger, logBuffer);
             stateNotifier.NotifyStateChanged();
         }
         finally
@@ -930,6 +931,7 @@ public sealed class RcloneDaemonService(
                 if (!_process.HasExited)
                 {
                     _process.Kill(entireProcessTree: true);
+                    _process.WaitForExit(2000);
                 }
             }
             catch

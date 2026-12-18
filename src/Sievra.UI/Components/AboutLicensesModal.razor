@@ -184,16 +184,30 @@
                         <span class="text-2xs text-slate-500 dark:text-zinc-400">
                             @SievraConstants.Support.CopyrightNotice
                         </span>
-                        <button type="button"
-                                disabled="@_openingDonateLink"
-                                @onclick="OpenPayPalDonateAsync"
-                                aria-label="Donate via PayPal (opens external browser)"
-                                class="h-7 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 dark:bg-teal-500 dark:hover:bg-teal-600 text-white shadow-sm inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-teal-500/50">
-                            <SievraIcon Name="@(_openingDonateLink ? "loader-2" : "heart")"
-                                        Class="@($"w-3.5 h-3.5 {(_openingDonateLink ? "animate-spin" : "text-rose-200 dark:text-rose-100")}")" />
-                            <span>@(_openingDonateLink ? "Opening..." : "Donate via PayPal")</span>
-                            <SievraIcon Name="external-link" Class="w-3 h-3 opacity-85" />
-                        </button>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="button"
+                                    disabled="@(_openingSupportProvider is not null)"
+                                    @onclick='() => OpenSupportLinkAsync(SievraConstants.Support.KoFiUrl, "Ko-fi")'
+                                    aria-label="Support on Ko-fi (opens external browser)"
+                                    title="Global (PayPal / Cards)"
+                                    class="h-7 px-3 rounded-lg text-xs font-medium bg-teal-600 hover:bg-teal-700 dark:bg-teal-500 dark:hover:bg-teal-600 text-white shadow-sm inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-teal-500/50">
+                                <SievraIcon Name="@(_openingSupportProvider == "Ko-fi" ? "loader-2" : "heart")"
+                                            Class="@($"w-3.5 h-3.5 {(_openingSupportProvider == "Ko-fi" ? "animate-spin" : "text-rose-200 dark:text-rose-100")}")" />
+                                <span>@(_openingSupportProvider == "Ko-fi" ? "Opening..." : "Ko-fi")</span>
+                                <SievraIcon Name="external-link" Class="w-3 h-3 opacity-85" />
+                            </button>
+                            <button type="button"
+                                    disabled="@(_openingSupportProvider is not null)"
+                                    @onclick='() => OpenSupportLinkAsync(SievraConstants.Support.TrakteerUrl, "Trakteer")'
+                                    aria-label="Support on Trakteer (opens external browser)"
+                                    title="Indonesia (QRIS / GoPay / OVO / DANA)"
+                                    class="h-7 px-3 rounded-lg text-xs font-medium bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-600 text-white shadow-sm inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-rose-500/50">
+                                <SievraIcon Name="@(_openingSupportProvider == "Trakteer" ? "loader-2" : "heart")"
+                                            Class="@($"w-3.5 h-3.5 {(_openingSupportProvider == "Trakteer" ? "animate-spin" : "text-rose-100")}")" />
+                                <span>@(_openingSupportProvider == "Trakteer" ? "Opening..." : "Trakteer")</span>
+                                <SievraIcon Name="external-link" Class="w-3 h-3 opacity-85" />
+                            </button>
+                        </div>
                     </div>
                 </div>
 
@@ -272,7 +286,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
     private bool _disposed;
     private bool _showRestartConfirm;
     private bool _applyingUpdate;
-    private bool _openingDonateLink;
+    private string? _openingSupportProvider;
 
     protected override void OnInitialized()
     {
@@ -350,27 +364,27 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
         }
     }
 
-    private async Task OpenPayPalDonateAsync()
+    private async Task OpenSupportLinkAsync(string url, string providerName)
     {
-        if (_openingDonateLink)
+        if (_openingSupportProvider is not null)
         {
             return;
         }
 
-        _openingDonateLink = true;
+        _openingSupportProvider = providerName;
         try
         {
-            var res = await ExternalLinks.OpenExternalUrlAsync(SievraConstants.Support.PayPalDonateUrl);
+            var res = await ExternalLinks.OpenExternalUrlAsync(url);
             if (res.IsFailure)
             {
                 Toasts.ShowError(
                     "Unable to Open Link",
-                    res.Error?.Message ?? "Could not launch your default browser for PayPal.");
+                    res.Error?.Message ?? $"Could not launch your default browser for {providerName}.");
             }
         }
         finally
         {
-            _openingDonateLink = false;
+            _openingSupportProvider = null;
         }
     }
 

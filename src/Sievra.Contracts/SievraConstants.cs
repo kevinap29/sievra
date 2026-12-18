@@ -162,7 +162,8 @@ public static class SievraConstants
 
     public static class Support
     {
-        public const string PayPalDonateUrl = "https://www.paypal.com/paypalme/mainapidev";
+        public const string KoFiUrl = "https://ko-fi.com/kevinap29";
+        public const string TrakteerUrl = "https://trakteer.id/kevinap29";
         public const string LicenseName = "GPL-3.0";
         public const string CopyrightNotice = "Copyright (c) 2026 mainapidev and Sievra Contributors";
     }

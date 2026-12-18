@@ -30,7 +30,7 @@ When you explicitly choose to connect an external storage provider:
 If you install Sievra using the official Windows installer and explicitly click **Check for Updates**, Sievra queries the configured HTTPS release feed (such as GitHub Releases) to check version metadata and download signed/packaged update bundles. No personal or file data is transmitted during update checks.
 
 ## 5. External Links & Voluntary Donations
-If you choose to click an optional support link (such as **Donate via PayPal**), Sievra opens your default system web browser to the external website (`https://www.paypal.com/paypalme/mainapidev`). Any interaction on external websites is governed by that website's own privacy policy.
+If you choose to click an optional support link (such as **Ko-fi** or **Trakteer**), Sievra opens your default system web browser to the external website (`https://ko-fi.com/kevinap29` or `https://trakteer.id/kevinap29`). Any interaction on external websites is governed by that website's own privacy policy.
 
 ## 6. Data Deletion
 You remain in full control of your data at all times:

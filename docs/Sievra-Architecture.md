@@ -528,7 +528,7 @@ Contains all Blazor pages and components (`Pages/`, `Components/`, `Layout/`, `w
    - First-Run Onboarding & Empty States (0 Destinations / 0 Sync Pairs).
    - Confirmation Dialogs for destructive actions (`Delete Remote`, `Delete Sync Pair`, `Run --resync`, `Mirror` mode, `Restart & Install Update`).
    - Graceful `Quota N/A` display for backends without `/operations/about` support.
-   - **About & Third-Party Licenses** modal with Velopack update controls, GPL-3.0 info, optional PayPal support link, and MIT/ISC notices.
+   - **About & Third-Party Licenses** modal with Velopack update controls, GPL-3.0 info, optional Ko-fi and Trakteer support links, and MIT/ISC notices.
    - Reusable `SievraSelect<T>` with automatic debounced search (`250ms`, `IDisposable`) when options > 8.
 
 ---

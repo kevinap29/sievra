@@ -15,7 +15,8 @@
   <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg" alt="Windows x64" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-0D9488.svg" alt="License: GPL-3.0" /></a>
   <a href="PRIVACY.md"><img src="https://img.shields.io/badge/Privacy-Local--First%20%7C%20Zero%20Telemetry-10B981.svg" alt="Privacy: Local-First" /></a>
-  <a href="https://www.paypal.com/paypalme/mainapidev"><img src="https://img.shields.io/badge/Donate-PayPal-00457C.svg" alt="Donate via PayPal" /></a>
+  <a href="https://ko-fi.com/kevinap29"><img src="https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=ko-fi&logoColor=white" alt="Support on Ko-fi" /></a>
+  <a href="https://trakteer.id/kevinap29"><img src="https://img.shields.io/badge/Trakteer-Support%20Indonesia-BE1E2D" alt="Support on Trakteer" /></a>
 </p>
 
 ---
@@ -69,10 +70,11 @@ $env:SIEVRA_RUN_RCLONE_E2E = "1"; dotnet test tests/Sievra.Tests/Sievra.Tests.cs
 - **GitHub Releases CI/CD:** Push a SemVer tag (e.g., `git tag v1.0.0 && git push origin v1.0.0`) or manually trigger `.github/workflows/release-windows.yml` to publish installers and delta auto-update packages.
 - **In-App Updates:** Open **About & Licenses** inside Sievra to check, download, and install updates (automatically stops the `rclone rcd` sidecar before restarting).
 
-## Support Development
-Sievra is developed free and open-source under the **GPL-3.0** license with zero ads, paywalls, or telemetry. If Sievra helps your backup workflow, you can voluntarily support ongoing development via PayPal:
+## ❤️ Support Development
+Sievra is developed free and open-source under the **GPL-3.0** license with zero ads, paywalls, or telemetry. If Sievra helps your backup workflow, consider supporting ongoing development:
 
-- **Donate via PayPal:** [https://www.paypal.com/paypalme/mainapidev](https://www.paypal.com/paypalme/mainapidev)
+- **Global (PayPal / Cards):** [Support on Ko-fi](https://ko-fi.com/kevinap29)
+- **Indonesia (QRIS / GoPay / OVO / DANA):** [Traktir Kopi di Trakteer](https://trakteer.id/kevinap29)
 
 ## License & Third-Party Notices
 - Sievra is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE).

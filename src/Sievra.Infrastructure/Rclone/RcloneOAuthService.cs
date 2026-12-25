@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Sievra.Contracts;
@@ -31,6 +32,8 @@ public sealed partial class RcloneOAuthService(
         EnvDriveClientId,
         EnvDriveClientSecret
     ];
+
+    public const int MaxCapturedOutputBytes = 256 * 1024;
 
     private static readonly TimeSpan DefaultOAuthTimeout = TimeSpan.FromMinutes(3);
 
@@ -90,8 +93,8 @@ public sealed partial class RcloneOAuthService(
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(DefaultOAuthTimeout);
 
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-        var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+        var stdoutTask = ReadBoundedStreamAsync(proc.StandardOutput, MaxCapturedOutputBytes, timeoutCts.Token);
+        var stderrTask = ReadBoundedStreamAsync(proc.StandardError, MaxCapturedOutputBytes, timeoutCts.Token);
 
         try
         {
@@ -100,6 +103,7 @@ public sealed partial class RcloneOAuthService(
         catch (OperationCanceledException)
         {
             KillSafely(proc);
+            await ObserveTasksQuietlyAsync(stdoutTask, stderrTask).ConfigureAwait(false);
             logBuffer.Add(SievraConstants.LogLevels.Warn, "Google Drive OAuth2 authorization cancelled or timed out.");
             return Result<OAuthTokenResultDto>.Failure(
                 SievraConstants.ErrorCodes.OAuthCancelled,
@@ -232,6 +236,103 @@ public sealed partial class RcloneOAuthService(
             jobObject?.Dispose();
             logBuffer.Add(SievraConstants.LogLevels.Warn, $"Windows Job Object warning (OAuth): {ex.Message}");
             return null;
+        }
+    }
+
+    public static async Task<string> ReadBoundedStreamAsync(
+        TextReader reader,
+        int maxBytes,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
+
+        var sb = new StringBuilder();
+        var buffer = new char[4096];
+        var capturedBytes = 0;
+        var limitReached = maxBytes == 0;
+        char? pendingHighSurrogate = null;
+
+        while (true)
+        {
+            var read = await reader.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            if (limitReached)
+            {
+                // Drain remaining bytes to EOF so the child process never deadlocks on a full pipe.
+                continue;
+            }
+
+            for (var i = 0; i < read; i++)
+            {
+                var ch = buffer[i];
+                if (pendingHighSurrogate is char high)
+                {
+                    pendingHighSurrogate = null;
+                    if (char.IsLowSurrogate(ch))
+                    {
+                        if (capturedBytes + 4 > maxBytes)
+                        {
+                            limitReached = true;
+                            break;
+                        }
+
+                        sb.Append(high);
+                        sb.Append(ch);
+                        capturedBytes += 4;
+                        continue;
+                    }
+
+                    // Unpaired high surrogate (UTF-8 replacement char = 3 bytes)
+                    if (capturedBytes + 3 > maxBytes)
+                    {
+                        limitReached = true;
+                        break;
+                    }
+
+                    sb.Append(high);
+                    capturedBytes += 3;
+                }
+
+                if (char.IsHighSurrogate(ch))
+                {
+                    pendingHighSurrogate = ch;
+                    continue;
+                }
+
+                var charBytes = Encoding.UTF8.GetByteCount(new ReadOnlySpan<char>(in ch));
+                if (capturedBytes + charBytes > maxBytes)
+                {
+                    limitReached = true;
+                    break;
+                }
+
+                sb.Append(ch);
+                capturedBytes += charBytes;
+            }
+        }
+
+        if (!limitReached && pendingHighSurrogate is char trailingHigh && capturedBytes + 3 <= maxBytes)
+        {
+            sb.Append(trailingHigh);
+        }
+
+        return sb.ToString();
+    }
+
+    private static async Task ObserveTasksQuietlyAsync(params Task[] tasks)
+    {
+        try
+        {
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Expected when cancellation aborts stream reads after killing the OAuth process.
         }
     }
 

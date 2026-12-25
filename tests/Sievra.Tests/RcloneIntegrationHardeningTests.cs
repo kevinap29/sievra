@@ -377,6 +377,28 @@ public sealed class RcloneIntegrationHardeningTests
         Assert.Equal(@"C:\Temp", env["TEMP"]);
     }
 
+    [Fact]
+    public async Task RcloneOAuthService_ReadBoundedStreamAsync_CapsOversizedOutputAndDrainsToEof()
+    {
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            RcloneOAuthService.ReadBoundedStreamAsync(null!, 128));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            RcloneOAuthService.ReadBoundedStreamAsync(new StringReader("abc"), -1));
+
+        // 1. Small stream under budget returns verbatim
+        const string smallText = "--->{\"access_token\":\"ok\"}<---End paste";
+        var smallResult = await RcloneOAuthService.ReadBoundedStreamAsync(new StringReader(smallText), 1024);
+        Assert.Equal(smallText, smallResult);
+
+        // 2. Oversized stream caps captured bytes cleanly and drains full reader to EOF
+        var oversized = new string('A', 20_000);
+        using var reader = new StringReader(oversized);
+        var capped = await RcloneOAuthService.ReadBoundedStreamAsync(reader, 256);
+
+        Assert.Equal(256, System.Text.Encoding.UTF8.GetByteCount(capped));
+        Assert.Equal(-1, reader.Peek()); // Fully drained to EOF
+    }
+
     private static async Task RunSingleSyncAndWaitAsync(SyncQueueWorker worker, Guid pairId, bool forceResync)
     {
         var tcs = new TaskCompletionSource<PairSyncStateChangedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);

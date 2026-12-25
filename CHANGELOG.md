@@ -4,6 +4,25 @@ All notable changes to **Sievra** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.7] - 2026-12-25
+
+### Security
+- **Bounded OAuth2 sidecar stream capture (`RcloneOAuthService`):** Replaced unbounded `ReadToEndAsync` calls on `rclone authorize` stdout/stderr with `ReadBoundedStreamAsync` (256 KiB cap, UTF-16 surrogate-safe, and EOF draining to prevent child pipe deadlocks) plus clean task observation on cancellation/timeout.
+- **Least-privilege release CI & 40-char SHA pinning (`.github/workflows/release-windows.yml`):** Reduced top-level workflow `permissions` from `contents: write` to `contents: read`, isolated GitHub Release publishing into a dedicated `publish-release` job (`contents: write`), pinned the `publish-release` .NET SDK to `10.0.404` matching `global.json`, and pinned all 9 GitHub Actions (`checkout`, `setup-dotnet`, `setup-node`, `cache`, `upload-artifact`, `download-artifact`) to full 40-character commit SHAs.
+
+### Changed
+- Added unit test `RcloneOAuthService_ReadBoundedStreamAsync_CapsOversizedOutputAndDrainsToEof` in `tests/Sievra.Tests/RcloneIntegrationHardeningTests.cs` (expanding the suite to **199/199** passing tests) and bumped `ApplicationDisplayVersion` to `1.0.7` (`ApplicationVersion` `7`).
+
+## [1.0.6] - 2026-12-19
+
+### Changed
+- **Replaced legacy PayPal support links with Ko-fi & Trakteer:**
+  - Updated GitHub repository sponsor configuration (`.github/FUNDING.yml`) to `ko_fi: kevinap29` and `custom: ['https://trakteer.id/kevinap29']`.
+  - Replaced the PayPal badge and support section in `README.md` (plus external link references in `PRIVACY.md` and `docs/Sievra-Architecture.md`) with **Ko-fi** (Global) and **Trakteer** (Indonesia).
+  - Replaced `SievraConstants.Support.PayPalDonateUrl` with `KoFiUrl` and `TrakteerUrl` in `Sievra.Contracts`.
+  - Updated the sidebar footer (`MainLayout.razor`) and **About & Third-Party Licenses** modal (`AboutLicensesModal.razor`) with separate **Ko-fi** and **Trakteer** action buttons, per-provider loading state, and rebuilt offline Tailwind CSS (`wwwroot/css/app.css`).
+  - Updated `ExternalLinkValidatorTests` to validate both `KoFiUrl` and `TrakteerUrl` under strict HTTPS rules.
+
 ## [1.0.5] - 2026-12-14
 
 ### Fixed

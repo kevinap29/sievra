@@ -17,7 +17,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -28,10 +28,12 @@ jobs:
     name: Build & Package Windows (win-x64)
     runs-on: windows-latest
     timeout-minutes: 25
+    outputs:
+      version: ${{ steps.resolve-version.outputs.version }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Exclude build paths from Windows Defender
         shell: pwsh
@@ -45,12 +47,12 @@ jobs:
           }
 
       - name: Setup .NET SDK from global.json
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           global-json-file: global.json
 
       - name: Cache NuGet packages
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.nuget/packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'global.json') }}
@@ -62,7 +64,7 @@ jobs:
         run: dotnet workload install maui-windows
 
       - name: Setup Node.js 22 LTS
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -80,6 +82,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE." }
 
       - name: Resolve and validate release SemVer
+        id: resolve-version
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
@@ -100,9 +103,10 @@ jobs:
 
           Write-Host "Resolved release version: $version"
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Cache pinned rclone.exe
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: src/Sievra.App/tools/rclone/rclone.exe
           key: rclone-win-x64-${{ hashFiles('scripts/fetch-rclone.ps1') }}
@@ -244,7 +248,7 @@ jobs:
           }
 
       - name: Cache Velopack CLI (vpk)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.dotnet/tools
           key: vpk-win-x64-0.0.1298
@@ -293,17 +297,44 @@ jobs:
             --channel win
 
       - name: Upload installer build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sievra-windows-velopack-${{ env.VERSION }}
           path: artifacts/releases/*
           if-no-files-found: error
 
+  publish-release:
+    name: Publish GitHub Release (win-x64)
+    needs: package-windows
+    if: github.event_name == 'push' || inputs.publish_release == true
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download installer build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sievra-windows-velopack-${{ needs.package-windows.outputs.version }}
+          path: artifacts/releases
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: '10.0.404'
+
+      - name: Install Velopack CLI (vpk)
+        shell: pwsh
+        run: |
+          dotnet tool install -g vpk --version 0.0.1298
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install Velopack CLI (vpk 0.0.1298) with exit code $LASTEXITCODE." }
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Publish GitHub Release via Velopack
-        if: github.event_name == 'push' || inputs.publish_release == true
         env:
           REPO_URL: https://github.com/${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.package-windows.outputs.version }}
         shell: pwsh
         run: |
           vpk upload github `
